@@ -8,7 +8,7 @@
 <link rel="icon" href="icon-192.png">
 <link rel="manifest" href="manifest.webmanifest">
 <style>
-:root{--bg:#0b1116;--panel:#141d25;--line:#2a3742;--text:#e9f1f5;--dim:#9db0bc;--eye:#7be3f2;--warm:#ff8b6b}
+:root{--bg:#0b1116;--panel:#141d25;--line:#2a3742;--text:#e9f1f5;--dim:#9db0bc;--eye:#f28c5e;--warm:#ffd9a8}
 *{box-sizing:border-box;margin:0}
 html{color-scheme:dark}
 html,body{height:100%;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,"Noto Sans KR",sans-serif;-webkit-tap-highlight-color:transparent}
@@ -27,7 +27,7 @@ p,.hint{color:var(--dim)}
 input[type=password],input[type=time]{width:100%;min-height:48px;padding:10px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
 .row{display:flex;gap:10px;flex-wrap:wrap}
 .btn{min-height:48px;padding:10px 18px;border:1px solid var(--line);border-radius:10px;background:var(--panel);cursor:pointer}
-.go{width:100%;margin-top:28px;border:0;background:var(--eye);color:#062028;font-weight:700;font-size:18px;min-height:56px}
+.go{width:100%;margin-top:28px;border:0;background:var(--eye);color:#2b1208;font-weight:700;font-size:18px;min-height:56px}
 .btn:focus-visible,input:focus-visible,#gear:focus-visible{outline:3px solid var(--warm);outline-offset:2px}
 label.check{display:flex;gap:12px;align-items:flex-start;padding:10px 0}
 label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);flex:none}
@@ -393,7 +393,7 @@ function draw(t) {
   g.globalAlpha = 1 - F.dim * .75;
   $('face').classList.toggle('dim', dim);
   const driftX = Math.sin(now / 97000) * W * .03, driftY = Math.cos(now / 71000) * H * .03;
-  const cx = W * .5 + driftX, u = Math.min(W / 16, H / 8), cy = H * .43 + driftY + F.gy * u * .5, col = m === 'love' ? '#ff8b6b' : '#7be3f2';
+  const cx = W * .5 + driftX, u = Math.min(W / 16, H / 8), cy = H * .43 + driftY + F.gy * u * .5, col = m === 'love' ? '#ff7fa5' : '#f28c5e';
   g.fillStyle = col;
   for (const s of [-1, 1]) {
     const x = cx + s * u * 3 + F.gx * u * .8, w = u * 1.9 * F.w, h = Math.max(u * .18, u * 2.9 * F.h * F.open);
