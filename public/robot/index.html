@@ -471,6 +471,7 @@ function listen(stop) {                          // 말한 글을 돌려줘요. 
 
 // ---------- 이름 알아듣기: 폰 안에서만 비교해요 (녹음한 목소리의 특징과 견주기) ----------
 const KWS = (() => {
+  const QUIET = .35, RATIO = .7;
   const N = 512, WIN = 400, HOP = 160, MEL = 24, CEP = 12, DIM = CEP * 2;
   const ham = Float32Array.from({ length: WIN }, (_, i) => .54 - .46 * Math.cos(2 * Math.PI * i / (WIN - 1)));
   const cos = new Float32Array(N / 2), sin = new Float32Array(N / 2), rev = new Uint16Array(N);
@@ -500,10 +501,10 @@ const KWS = (() => {
     for (let lag = 20; lag <= 100; lag++) { let a = 0, b = 0, c = 0; for (let i = 0; i + lag < M; i++) { a += y[i] * y[i + lag]; b += y[i] * y[i]; c += y[i + lag] * y[i + lag]; } if (a > .6 * Math.sqrt(b * c) && a > 0) return true; }
     return false;
   }
-  function human(f) {                              // 고르게 이어지는 목소리가 있어요 (0.15초 이상 떨리고, 소리가 뚝뚝 끊기지 않아요)
+  function human(f, long = 14, total = 20) {                              // 고르게 이어지는 목소리가 있어요 (0.15초 이상 떨리고, 소리가 뚝뚝 끊기지 않아요)
     let run = 0, best = 0, all = 0, hole = 0;
     for (const k of f) { if (k.v && k.on) { run += 1 + hole; hole = 0; all++; best = Math.max(best, run); } else if (run && hole < 2) hole++; else run = hole = 0; }
-    return best >= 14 && all >= 20;
+    return best >= long && all >= total;
   }
   class Stream {                                   // 소리를 받아 최근 1.8초의 특징을 모아 둬요
     constructor(max = 180) { this.max = max; this.rest = new Int16Array(0); this.f = []; this.noise = .001; }
@@ -552,15 +553,48 @@ const KWS = (() => {
     const near = T.map((a, i) => Math.min(...T.filter((_, j) => j !== i).map(b => match(a, b, b.length))));
     near.sort((a, b) => a - b); return near[Math.floor(near.length * .75)];
   }
+  function find(T, X, tail) {                      // match와 같지만 어디서 시작해 어디서 끝났는지도 알려 줘요
+    const n = T.length, m = X.length, I = 1e9; if (m < n * .55) return { d: 99, a: 0, b: 0 };
+    let D = [], F = [], C = T.map(t => X.map(x => dist(t, x)));
+    for (let i = 0; i < n; i++) {
+      D[i] = new Float32Array(m).fill(I); F[i] = new Int16Array(m);
+      for (let j = 0; j < m; j++) {
+        if (!i) { D[0][j] = C[0][j]; F[0][j] = j; continue; }
+        let b = I, s = 0, q; if (j && (q = D[i - 1][j - 1]) < b) { b = q; s = F[i - 1][j - 1]; }
+        if (j > 1 && (q = D[i - 1][j - 2] + C[i][j - 1] * .5) < b) { b = q; s = F[i - 1][j - 2]; }
+        if (i > 1 && j && (q = D[i - 2][j - 1] + C[i - 1][j]) < b) { b = q; s = F[i - 2][j - 1]; }
+        D[i][j] = b + C[i][j]; F[i][j] = s;
+      }
+    }
+    let e = Math.max(0, m - tail); for (let j = e; j < m; j++) if (D[n - 1][j] < D[n - 1][e]) e = j;
+    return { d: D[n - 1][e] / n, a: F[n - 1][e], b: e };
+  }
+  const flip = new WeakMap(), back = T => { if (!flip.has(T)) flip.set(T, T.map(t => [...t].reverse())); return flip.get(T); };
+  // 이름만 따로 불렀는지까지 봐요: 앞뒤가 조용하고, 녹음 여러 개와 고루 비슷하고, 거꾸로 한 소리보다 훨씬 비슷해야 해요
+  function call(T, f, limit) {
+    const m = f.length; if (m < 80) return { ok: false, why: 'wait' };
+    const X = feat(f), H = T.map(t => find(t, X, 48)).sort((x, y) => x.d - y.d), h = H[0], o = { d: (H[0].d * 2 + (H[1] || H[0]).d) / 3, a: h.a, b: h.b, ok: false };
+    if (!(o.d < limit)) return { ...o, why: 'far' };
+    if (m - 1 - h.b < 24) return { ...o, why: 'wait' };          // 뒤가 조용한지 조금 더 들어 봐요
+    const pow = (a, b) => { let s = 0, n = 0; for (let i = Math.max(0, a); i < Math.min(m, b); i++) { s += f[i].e * f[i].e; n++; } return n ? Math.sqrt(s / n) : 0; };
+    const body = pow(h.a, h.b + 1); o.pre = pow(h.a - 34, h.a - 6) / body; o.post = pow(h.b + 7, h.b + 27) / body;
+    if (o.pre > QUIET || o.post > QUIET) return { ...o, why: 'joined' };
+    o.mid = H[Math.min(H.length - 1, Math.floor((H.length - 1) / 2))].d; o.rev = Math.min(...back(T).map(t => find(t, X.slice(Math.max(0, h.a - 8), h.b + 9), 20).d)); o.ratio = o.d / o.rev;
+    if (o.mid > limit * 1.35 || o.ratio > RATIO) return { ...o, why: 'unlike' };
+    if (!human(f.slice(Math.max(0, h.a - 6), h.b + 6), 8, 11)) return { ...o, why: 'notvoice' };
+    return { ...o, ok: true, clip: X.slice(h.a, h.b + 1) };
+  }
+  const near = (T, X) => Math.min(...T.map(a => match(a, X, 14)));
   const score = (T, X) => { const s = T.map(t => match(t, X)).sort((a, b) => a - b); return (s[0] * 2 + (s[1] ?? s[0])) / 3; };
-  return { Stream, human, feat, match, trim, pick, fit, score };
+  return { Stream, human, call, near, feat, match, trim, pick, fit, score };
 })();
 
-const wake = { on: false, opening: false, retry: 0, stream: null, T: [], limit: 0, blocked: false };
+const wake = { on: false, opening: false, retry: 0, stream: null, T: [], no: [], last: null, fit: 0, limit: 0, blocked: false };
 function wakeLoad() {
   try {
     const d = JSON.parse(store.get('name') || 'null'); if (!d) return;
-    wake.T = d.map(x => x.map(v => Float32Array.from(v, q => q / 100))); wake.limit = Math.max(Math.min(KWS.fit(wake.T) * 1.45 + .3, 6.2), Math.min(parseFloat(store.get('nameMax')) || 0, 7));
+    wake.T = d.map(x => x.map(v => Float32Array.from(v, q => q / 100))); wake.fit = KWS.fit(wake.T);
+    try { wake.no = JSON.parse(store.get('nameNo') || '[]').map(x => x.map(v => Float32Array.from(v, q => q / 100))); } catch { wake.no = []; } wake.limit = Math.max(Math.min(KWS.fit(wake.T) * 1.45 + .3, 6.2), Math.min(parseFloat(store.get('nameMax')) || 0, 7));
   } catch { wake.T = []; }
 }
 function wakeStop() { wake.on = false; wake.stream = null; }
@@ -581,14 +615,23 @@ function wakeHear(pcm) {
   const w = wake.stream; w.push(pcm);
   if (S.talk !== 'idle' || S.alarmOn || Date.now() < S.quiet) { w.f.length = 0; return; }
   const f = w.f.slice(-150);
-  if (f.length < 45 || f.filter(k => k.on).length < 22) return;
-  if (!KWS.human(f.slice(-110))) return;          // 두드리거나 부딪치는 소리는 이름으로 보지 않아요
-  const d = KWS.score(wake.T, KWS.feat(f));
-  if (d < wake.limit * ({ low: .85, high: 1.25 }[$('sens').value] || 1)) { w.f.length = 0; setMood('happy', 1500); startTalk(); }
+  if (f.filter(k => k.on).length < 16) return;
+  const c = KWS.call(wake.T, f, Math.min(6.2, wake.limit) * ({ low: .85, high: 1.2 }[$('sens').value] || 1));
+  if (!c.ok) return;
+  // 불렀다고 착각했던 소리와 더 비슷하면 넘어가요
+  if (wake.no.length && KWS.near(wake.no, c.clip) < c.d * 1.05) return;
+  wake.last = c.clip; w.f.length = 0; setMood('happy', 1500); startTalk({ woke: true });
+}
+// 대답했는데 아무 말이 없으면 잘못 들은 소리로 기억해 둬요. 진짜 이름과 아주 비슷한 소리는 빼요
+function wakeWrong() {
+  const x = wake.last; wake.last = null; if (!x || KWS.near(wake.T, x) < wake.fit * 1.15) return;
+  wake.no.push(x); if (wake.no.length > 12) wake.no.shift();
+  store.set('nameNo', JSON.stringify(wake.no.map(c => c.map(v => [...v].map(q => Math.round(q * 100))))));
 }
 
-async function startTalk({ first = '네, 부르셨어요?', said = '' } = {}) {
+async function startTalk({ first = '네, 부르셨어요?', said = '', woke = false } = {}) {
   if (S.talk !== 'idle') return;
+  if (!woke) wake.last = null;
   wakeStop();
   const key = $('key').value.trim();
   if (!key) {                                    // 키가 없으면 정해진 말과 몸짓만
@@ -613,7 +656,8 @@ async function startTalk({ first = '네, 부르셨어요?', said = '' } = {}) {
     talking: while (!stop.ended) {
       if (history[history.length - 1].role === 'assistant') {
         heard = heard || await listen(stop);
-        if (!heard) break;
+        if (!heard) { if (!stop.ended) wakeWrong(); break; }
+        wake.last = null;
         history.push({ role: 'user', content: heard }); heard = '';
       }
       S.talk = 'connecting';
@@ -1122,7 +1166,7 @@ $('teach').onclick = async () => {
       // 유난히 다른 녹음은 빼고 저장해요
       const near = got.map((a, i) => Math.min(...got.filter((_, j) => j !== i).map(b => KWS.match(a, b, b.length)))), mid = [...near].sort((a, b) => a - b)[Math.floor(near.length / 2)];
       const keep = got.filter((_, i) => near[i] <= mid * 1.6 + .5), T = keep.length >= 3 ? keep : got;
-      store.set('name', JSON.stringify(T.map(x => x.map(v => Array.from(v, q => Math.round(q * 100)))))); store.set('nameMax', ''); store.set('mic', String(micMode)); wakeLoad();
+      store.set('name', JSON.stringify(T.map(x => x.map(v => Array.from(v, q => Math.round(q * 100)))))); store.set('nameMax', ''); store.set('nameNo', ''); store.set('mic', String(micMode)); wakeLoad();
       const k = await take('클로드야', '마지막 확인'), d = k?.clip ? KWS.score(wake.T, KWS.feat(k.clip)) : 99;
       if (d < 7 && d > wake.limit * .92) { store.set('nameMax', String(d * 1.1)); wakeLoad(); }
       m.textContent = d < 7 ? '다 됐어요! 잘 알아들었어요.\n얼굴을 켜고 "클로드야"라고 불러 보세요.' : '녹음은 끝났어요.\n마지막 확인에서는 잘 못 들었으니, 안 되면 "너그럽게"로 바꿔 보세요.';
