@@ -1,4 +1,4 @@
-const C='robot-17',F=['index.html','manifest.webmanifest','icon-192.png','icon-512.png'];
+const C='robot-18',F=['index.html','manifest.webmanifest','icon-192.png','icon-512.png'];
 self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(C).then(c=>c.addAll(F)))});
 self.addEventListener('activate',e=>e.waitUntil(clients.claim()));
 // 새 버전을 먼저 받고, 인터넷이 끊겼을 때만 저장해 둔 화면을 써요
