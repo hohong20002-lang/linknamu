@@ -56,6 +56,7 @@ label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);
   <div id="result" role="status"></div>
 
   <h2>얼굴 고르기</h2>
+  <p class="hint" style="margin-bottom:10px">기본 눈은 표정이 16가지예요. "화난 표정 지어 봐"처럼 말해도 돼요.</p>
   <div class="eyes" id="eyes" role="radiogroup" aria-label="얼굴 고르기"></div>
 
   <h2>2. AI 키</h2>
@@ -101,15 +102,17 @@ label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);
 const $ = id => document.getElementById(id);
 const MODEL = 'claude-haiku-5-5';
 const PERSONA = '너는 책상 옆에 사는 작은 로봇이고 이름은 클로드야. 항상 한국어 존댓말로 말하고 반말은 절대 쓰지 마. 친절하게, 짧게 한두 문장으로 말해. ' +
-  '몸을 움직이거나 표정을 바꾸고 싶으면 도구를 써. 알람 부탁을 받으면 set_alarm을 써. 날씨는 get_weather로, 최신 소식이나 확실하지 않은 사실은 web_search로 찾아서 답해. 찾아도 모르면 모른다고 말해. 지역을 모르면 물어봐. ' +
+  '대답할 때마다 내용에 어울리는 표정을 set_mood로 하나 고르고, 대답할 말도 같은 차례에 함께 말해. 몸을 움직이고 싶으면 move_body를 써. 알람 부탁을 받으면 set_alarm을 써. 날씨는 get_weather로, 최신 소식이나 확실하지 않은 사실은 web_search로 찾아서 답해. 찾아도 모르면 모른다고 말해. 지역을 모르면 물어봐. ' +
   '사용자가 네 말을 끊고 말하면 끊긴 말은 반복하지 말고 새 말에 맞게 답해. 이어서 말해 달라고 하면 남은 내용을 말해. ' +
   '네 대답은 소리로 읽히니까 이모지, 기호, 목록, 영어 약어는 쓰지 마. 사용자의 말은 음성 인식으로 적혀서 조금 틀릴 수 있어.';
+const MOODS = { calm: '평온', happy: '기쁨', laugh: '빵 터짐', excited: '신남', love: '사랑', shy: '부끄러움', proud: '뿌듯함', wink: '윙크', surprised: '놀람', curious: '궁금함', think: '생각 중', sad: '속상함', cry: '울음', angry: '화남', sleepy: '졸림', dizzy: '어질어질' };
+const PLAIN = { laugh: 'happy', shy: 'happy', proud: 'happy', wink: 'happy', excited: 'surprised', curious: 'surprised', dizzy: 'surprised', cry: 'sad', angry: 'sad' };   // 다른 눈 모양에서 쓰는 비슷한 표정
 const store = {
   get(k) { try { return localStorage.getItem('robot.' + k) || ''; } catch { return ''; } },
   set(k, v) { try { localStorage.setItem('robot.' + k, v); } catch {} }
 };
 const wait = ms => new Promise(r => setTimeout(r, ms));
-const S = { on: false, talk: 'idle', mood: 'calm', moodUntil: 0, level: 0, alarmOn: false, alarmAt: 0, alarmDone: '', quiet: 0, lastArm: 0, greetAfter: 0, used: Date.now(), voice: false, eyes: 0 };
+const S = { on: false, talk: 'idle', mood: 'calm', moodUntil: 0, level: 0, alarmOn: false, alarmAt: 0, alarmDone: '', quiet: 0, lastArm: 0, greetAfter: 0, used: Date.now(), voice: false, eyes: 6 };
 const setMood = (m, ms = 6000) => { S.mood = m; S.moodUntil = Date.now() + ms; };
 let sayTimer = 0;
 function say(t, ms = 5000) { $('say').textContent = t; clearTimeout(sayTimer); if (t && ms) sayTimer = setTimeout(() => $('say').textContent = '', ms); }
@@ -203,7 +206,7 @@ $('armOff').onclick = () => {
 // ---------- Claude와 대화: 듣기(음성 인식) -> Claude -> 말하기(폰의 음성) ----------
 const TOOLS = [
   ['move_body', '로봇의 몸과 고개를 움직인다', 'action', ['hi', 'dance', 'nod', 'shake', 'up', 'down', 'left', 'right', 'home']],
-  ['set_mood', '로봇의 표정을 바꾼다', 'mood', ['happy', 'surprised', 'sad', 'love', 'calm']],
+  ['set_mood', '로봇의 표정을 바꾼다. ' + Object.entries(MOODS).map(([k, v]) => k + '=' + v).join(', '), 'mood', Object.keys(MOODS)],
   ['set_alarm', '알람을 맞추거나 끈다. 24시간제 HH:MM, 끄려면 off', 'time', null]
 ].map(([name, description, arg, list]) => ({ name, description, input_schema: { type: 'object', required: [arg], properties: { [arg]: list ? { type: 'string', enum: list } : { type: 'string' } } } }));
 function runTool(name, a = {}) {
@@ -213,7 +216,7 @@ function runTool(name, a = {}) {
     if (a.action === 'dance') setMood('happy', 6000);
     armSend(m); return arm.ch && !arm.rest ? 'ok' : '팔이 연결되지 않아 움직이지 못함';
   }
-  if (name === 'set_mood') { setMood(['happy', 'surprised', 'sad', 'love'].includes(a.mood) ? a.mood : 'calm'); return 'ok'; }
+  if (name === 'set_mood') { setMood(a.mood in MOODS ? a.mood : 'calm', 7000); return 'ok'; }
   if (name === 'set_alarm') {
     const t = String(a.time || '');
     if (t === 'off') setAlarm('');
@@ -290,6 +293,7 @@ async function askClaude(key, system, history, stop) {   // 도구를 쓰면 결
         back.push({ type: 'tool_result', tool_use_id: c.id, content: c.name === 'get_weather' ? await weather(String(c.input.city_en || ''), stop.signal) : runTool(c.name, c.input) });
       }
       history.push({ role: 'user', content: back });
+      if (words.trim().length > 1 && calls.every(c => c.name === 'set_mood' || c.name === 'move_body')) break;
     } else if (d.stop_reason !== 'pause_turn') break;
   } } finally { clearTimeout(slow); }
   words = words.replace(/\s+/g, ' ').trim();
@@ -566,7 +570,8 @@ function closeCam() { if (!cam) return; clearInterval(cam.timer); cam.v.srcObjec
 
 // ---------- 눈 시안 5가지 ----------
 // c: 그리는 곳, k: 시안, s: 왼쪽 -1 오른쪽 1, u: 크기 단위, f: 표정 값(open, happy, sad, wow, gx, gy)
-const EYES = ['반짝 눈망울', '도트 전광판', '한 줄 라인', '고양이 눈', '빛의 고리', '몽글이 (캐릭터)'];
+const EYES = ['반짝 눈망울', '도트 전광판', '한 줄 라인', '고양이 눈', '빛의 고리', '몽글이 (캐릭터)', '기본 눈'];
+const ORDER = [6, 0, 1, 2, 3, 4, 5];                // 고르는 화면에 보이는 순서
 const MAIN = '#f28c5e', SOFT = '#ffe3d1', DEEP = '#7a2f14';
 function eye(c, k, x, y, s, u, f, t) {
   const open = Math.max(.04, f.open), wow = f.wow;
@@ -586,6 +591,12 @@ function eye(c, k, x, y, s, u, f, t) {
       c.fillStyle = '#35120a'; c.beginPath(); c.arc(px, py, pr, 0, 7); c.fill();
       c.fillStyle = '#fff6ef'; c.beginPath(); c.arc(px - R * .34, py - R * .38, R * .25, 0, 7); c.arc(px + R * .32, py + R * .3, R * .12, 0, 7); c.fill();
     }
+  } else if (k === 6) {                            // 처음에 쓰던 둥근 기본 눈
+    const w = u * 1.9 * (1 + wow * .2), h = Math.max(u * .18, u * 2.9 * (1 + wow * .15) * open);
+    if (open > .5 && f.sad > .02) { c.rotate(s * .38); c.beginPath(); c.rect(-w * 2, -h / 2 - u * .65 + f.sad * u * .95, w * 4, h * 2); c.clip(); c.rotate(-s * .38); }
+    c.beginPath(); c.roundRect(-w / 2, -h / 2, w, h, Math.min(w, h) / 2); c.clip();
+    c.fillStyle = MAIN; c.fillRect(-w, -h, w * 2, h * 2);
+    if (open > .5 && f.happy > .02) { const y0 = h / 2 + u * (1.9 - f.happy * 2.35); c.fillStyle = f.bg; c.beginPath(); c.ellipse(0, y0, w * .62, u * 1.35, 0, 0, 7); c.fill(); c.fillRect(-w, y0, w * 2, u * 2.4); }
   } else if (k === 1) {                            // 네모 점으로 그리는 전광판
     const S = f.happy > .5 ? ['..###..', '.#####.', '##...##', '#.....#', '.......', '.......', '.......']
       : wow > .5 ? ['.#####.', '#.....#', '#.....#', '#..#..#', '#.....#', '#.....#', '.#####.']
@@ -661,11 +672,55 @@ function buddy(c, cx, cy, u, f, t) {
   else if (f.happy > .5) { P(-1, 4, ink, 3, 1); P(0, 5, ink); } else if (f.wow > .5) P(0, 4, ink, 1, 2); else if (f.sad > .5) { P(0, 4, ink); P(-1, 5, ink); P(1, 5, ink); } else P(0, 4, ink);
   if (f.sleep) { c.fillStyle = '#ded4ff'; c.font = `700 ${q * 4}px monospace`; for (let i = 0; i < 3; i++) { const k = (t / 2400 + i / 3) % 1; c.globalAlpha *= 1; c.fillText('z', cx + (11 + k * 5) * q, cy - (8 + k * 9) * q); } }
 }
+// ---------- 기본 눈의 감정 표현 16가지 ----------
+function feel(c, x, y, u, m, open, gx, gy, t) {     // x, y는 두 눈의 가운데
+  const W = u * 1.9, H = u * 2.9, gap = u * 3, line = u * .5, beat = Math.sin(t / 260), hush = c.globalAlpha;
+  c.save(); c.translate(x, y); c.lineCap = c.lineJoin = 'round';
+  const stroke = (w, col = MAIN) => { c.strokeStyle = col; c.lineWidth = w; c.stroke(); };
+  const pill = (w, h) => { h = Math.max(u * .2, h * open); c.beginPath(); c.roundRect(-w / 2, -h / 2, w, h, Math.min(w, h) / 2); };
+  const curve = (w, h) => { c.beginPath(); c.moveTo(-w, h * .5); c.quadraticCurveTo(0, -h * 1.2, w, h * .5); };
+  const cut = (tilt, down, side = 1) => { c.rotate(tilt); c.beginPath(); c.rect(-u * 4, side > 0 ? -H / 2 + down : -u * 8, u * 8, side > 0 ? u * 9 : u * 8 + H / 2 - down); c.clip(); c.rotate(-tilt); };
+  if (m === 'laugh') c.translate(0, Math.abs(Math.sin(t / 90)) * -u * .35);
+  if (m === 'excited') c.translate(0, Math.abs(Math.sin(t / 150)) * -u * .5);
+  if (m === 'angry') c.translate(Math.sin(t / 38) * u * .07, 0);
+  if (m === 'curious') c.rotate(-.09 + beat * .02);
+  if (m === 'dizzy') c.rotate(Math.sin(t / 500) * .1);
+  for (const s of [-1, 1]) {
+    c.save(); c.translate(s * gap + gx * u * .5, gy * u * .3); c.fillStyle = MAIN;
+    if (m === 'happy') { curve(W * .62, u * 1.5); stroke(u * .62); }
+    else if (m === 'laugh') { c.beginPath(); c.moveTo(s * W * .5, -u * .85); c.lineTo(-s * W * .42, 0); c.lineTo(s * W * .5, u * .85); stroke(u * .55); }
+    else if (m === 'excited') { const R = u * (1.6 + beat * .12); c.rotate(Math.sin(t / 300) * .12); c.beginPath(); for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, q = i % 2 ? R * .52 : R; c[i ? 'lineTo' : 'moveTo'](Math.cos(a) * q, Math.sin(a) * q); } c.closePath(); c.fill(); stroke(u * .3); }
+    else if (m === 'love') { c.fillStyle = '#ff7fa5'; heart(c, 0, 0, u * (1.15 + Math.max(0, beat) * .18)); }
+    else if (m === 'shy') { c.translate(u * .35, u * .25); curve(W * .5, -u * .8); stroke(line); }
+    else if (m === 'proud') { cut(s * -.1, H * .42); pill(W * 1.05, H * .95); c.fill(); }
+    else if (m === 'wink' && s > 0) { curve(W * .6, u * 1.1); stroke(u * .55); }
+    else if (m === 'surprised') { const R = u * (1.55 + Math.sin(t / 90) * .04); c.beginPath(); c.ellipse(0, 0, R, Math.max(u * .2, R * 1.12 * open), 0, 0, 7); c.fill(); c.fillStyle = '#ffe3d1'; if (open > .5) { c.beginPath(); c.arc(-R * .32, -R * .42, R * .24, 0, 7); c.fill(); } }
+    else if (m === 'curious') { pill(W * (s > 0 ? 1.15 : .92), H * (s > 0 ? 1.12 : .72)); c.fill(); }
+    else if (m === 'think') { c.translate(u * .45 + Math.sin(t / 900) * u * .25, -u * .5); cut(0, H * .2); pill(W * .95, H * .8); c.fill(); }
+    else if (m === 'sad' || m === 'cry') { cut(s * .42, m === 'cry' ? u * .95 : u * .6); if (m === 'cry') c.translate(0, u * .2 + Math.sin(t / 120) * u * .05); pill(W, H * .92); c.fill(); }
+    else if (m === 'angry') { cut(-s * .42, u * .95); pill(W * 1.08, H * .9); c.fill(); }
+    else if (m === 'sleepy') { const d = .5 + .5 * Math.sin(t / 1100); c.translate(0, u * .5); pill(W * 1.05, H * (.1 + d * .16)); c.fill(); }
+    else if (m === 'dizzy') { c.rotate(t / 420 * s); c.beginPath(); for (let i = 0; i < 46; i++) { const a = i * .32, q = u * (.12 + i * .034); c[i ? 'lineTo' : 'moveTo'](Math.cos(a) * q, Math.sin(a) * q); } stroke(u * .3); }
+    else { pill(W, H); c.fill(); }
+    c.restore();
+  }
+  // 표정을 돕는 작은 표시
+  const k = (t / 1500) % 1;
+  if (m === 'shy' || m === 'laugh' || m === 'love') { c.fillStyle = '#ff8fa8'; c.globalAlpha = hush * .55; for (const s of [-1, 1]) { c.beginPath(); c.ellipse(s * gap * 1.45, u * 1.75, u * .8, u * .38, 0, 0, 7); c.fill(); } c.globalAlpha = hush; }
+  if (m === 'cry') { c.fillStyle = '#7cc8ff'; for (const s of [-1, 1]) for (const o of [0, .5]) { const q = (k + o) % 1; c.globalAlpha = hush * (1 - q * .7); const X = s * gap * 1.05, Y = u * (1.5 + q * 2); c.beginPath(); c.moveTo(X, Y - u * .5); c.quadraticCurveTo(X + u * .48, Y + u * .3, X, Y + u * .36); c.quadraticCurveTo(X - u * .48, Y + u * .3, X, Y - u * .5); c.fill(); } c.globalAlpha = hush; }
+  if (m === 'angry') { c.save(); c.translate(gap * 1.75, -u * 1.7); const z = 1 + Math.sin(t / 110) * .08; c.scale(z, z); for (let i = 0; i < 4; i++) { c.rotate(Math.PI / 2); c.beginPath(); c.moveTo(u * .15, u * .55); c.quadraticCurveTo(u * .18, u * .18, u * .55, u * .15); stroke(u * .17, '#ff5a4d'); } c.restore(); }
+  if (m === 'curious') { c.fillStyle = '#ffd9a8'; c.font = `800 ${u * 1.7}px system-ui,sans-serif`; c.textAlign = 'center'; c.fillText('?', gap * 1.75, -u * 1.1 + beat * u * .12); }
+  if (m === 'think') { c.fillStyle = '#ffd9a8'; for (let i = 0; i < 3; i++) { c.beginPath(); c.arc(gap * 1.6 + i * u * .6, -u * (1.7 + i * .3), u * (.12 + i * .06) * (1 + .3 * Math.sin(t / 220 - i)), 0, 7); c.fill(); } }
+  if (m === 'excited' || m === 'proud') { c.fillStyle = '#ffd9a8'; for (const [X, Y, o] of [[-1.85, -1.5, 0], [1.85, -1.1, .4], [1.7, 1.4, .7]]) { const z = Math.abs(Math.sin((t / 700 + o) * Math.PI)) * u * .42; c.beginPath(); for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4, q = i % 2 ? z * .3 : z; c[i ? 'lineTo' : 'moveTo'](X * gap + Math.cos(a) * q, Y * u + Math.sin(a) * q); } c.fill(); } }
+  if (m === 'sleepy') { c.fillStyle = '#ffd9a8'; c.textAlign = 'left'; for (let i = 0; i < 3; i++) { const q = (t / 3200 + i / 3) % 1; c.globalAlpha = hush * (1 - q); c.font = `800 ${u * (.6 + q * .8)}px system-ui,sans-serif`; c.fillText('z', gap * 1.45 + q * u * 1.8, -u * (.4 + q * 2)); } c.globalAlpha = hush; }
+  if (m === 'surprised') { for (const s of [-1, 1]) for (const a of [-.5, 0, .5]) { c.beginPath(); c.moveTo(s * (gap * 1.62), a * u * 2); c.lineTo(s * (gap * 1.62 + u * .55), a * u * 2.6); stroke(u * .16, '#ffd9a8'); } }
+  c.restore();
+}
 function heart(c, x, y, q) { c.beginPath(); c.moveTo(x, y + q); c.bezierCurveTo(x - q * 2.1, y - q * .3, x - q * .9, y - q * 1.7, x, y - q * .55); c.bezierCurveTo(x + q * .9, y - q * 1.7, x + q * 2.1, y - q * .3, x, y + q); c.fill(); }
 
 // ---------- 얼굴 그리기: 느린 폰을 위해 작은 화면에 초당 30번만 ----------
 const cv = $('cv'), g = cv.getContext('2d', { alpha: false });
-const F = { w: 1, h: 1, open: 1, sq: 1, gx: 0, gy: 0, tx: 0, ty: 0, arc: 0, sad: 0, mouth: 0, love: 0, dim: 0 };
+const F = { w: 1, h: 1, open: 1, sq: 1, gx: 0, gy: 0, tx: 0, ty: 0, arc: 0, sad: 0, mouth: 0, love: 0, dim: 0, want: 'calm', now: 'calm', swap: 0 };
 let blinkAt = 0, lookAt = 0, last = 0;
 function size() { const r = Math.min(1, 960 / innerWidth); cv.width = Math.round(innerWidth * r); cv.height = Math.round(innerHeight * r); }
 addEventListener('resize', size);
@@ -675,7 +730,7 @@ function draw(t) {
   if (t - last < 31) return;
   const k = Math.min(1, (t - last) / 110); last = t;
   const now = Date.now(), W = cv.width, H = cv.height;
-  if (now > S.moodUntil) S.mood = 'calm';
+  if (now > S.moodUntil && S.talk !== 'speaking') S.mood = 'calm';   // 말하는 동안에는 표정을 유지해요
   const hr = new Date().getHours(), sleepy = S.talk === 'idle' && S.mood === 'calm' && !S.alarmOn && (hr >= 23 || hr < 6);
   if (t > lookAt) {
     lookAt = t + 3000 + Math.random() * 4000;
@@ -687,8 +742,11 @@ function draw(t) {
   const blink = t > blinkAt && !S.alarmOn;
   let lv = 0;
   if (S.voice) lv = .3 + .35 * Math.abs(Math.sin(t / 95)) + .25 * Math.abs(Math.sin(t / 41));
-  const to = (n, v, q = k) => F[n] += (v - F[n]) * q, m = S.alarmOn ? 'surprised' : S.mood;
-  to('open', blink ? .06 : sleepy ? .1 : 1, blink ? .8 : k); to('w', m === 'surprised' ? 1.2 : 1); to('h', m === 'surprised' ? 1.15 : 1);
+  let mood = S.alarmOn ? 'excited' : sleepy ? 'sleepy' : S.talk === 'connecting' && S.mood === 'calm' ? 'think' : S.mood;
+  if (mood !== F.want) { F.want = mood; F.swap = t + 90; }
+  if (t > F.swap) F.now = F.want;
+  const to = (n, v, q = k) => F[n] += (v - F[n]) * q, m = PLAIN[S.alarmOn ? 'surprised' : S.mood] || (S.alarmOn ? 'surprised' : S.mood);
+  to('open', blink || F.now !== F.want ? .06 : sleepy ? .1 : 1, blink ? .8 : k); to('w', m === 'surprised' ? 1.2 : 1); to('h', m === 'surprised' ? 1.15 : 1);
   to('arc', m === 'happy' ? 1 : 0); to('sad', m === 'sad' ? 1 : 0); to('love', m === 'love' ? 1 : 0);
   to('gx', F.tx); to('gy', F.ty); to('mouth', lv, .5);
   // 화면 자국을 줄이려고 10분 동안 쓰지 않으면 어둡게 하고, 얼굴 자리를 천천히 옮겨요
@@ -699,11 +757,12 @@ function draw(t) {
   g.globalAlpha = 1 - F.dim * .75;
   $('face').classList.toggle('dim', dim);
   const driftX = Math.sin(now / 97000) * W * .03, driftY = Math.cos(now / 71000) * H * .03;
-  const cx = W * .5 + driftX, u = Math.min(W / 16, H / 8), cy = H * .43 + driftY + F.gy * u * .5, col = m === 'love' ? '#ff7fa5' : '#f28c5e';
+  const cx = W * .5 + driftX, u = Math.min(W / 16, H / 8), cy = H * .43 + driftY + F.gy * u * .5, col = m === 'love' && S.eyes !== 6 ? '#ff7fa5' : '#f28c5e';
   g.fillStyle = col;
   const f = { open: F.open, happy: F.arc, sad: F.sad, wow: Math.max(0, Math.min(1, (F.w - 1) / .2)), gx: F.gx, gy: F.gy, bg: F.dim > .5 ? '#000' : '#0b1116', dim };
   const pal = S.eyes === 5;
   if (pal) buddy(g, cx, cy + u * .98, u, { ...f, love: F.love > .5, talk: S.talk === 'speaking', mouth: F.mouth, sleep: sleepy }, t);
+  else if (S.eyes === 6) feel(g, cx, cy, u, F.now, F.open, F.gx, F.gy, t);
   else for (const s of [-1, 1]) {
     const x = cx + s * u * 3 + F.gx * u * .5;
     if (F.love > .5) heart(g, x, cy, u * 1.15); else eye(g, S.eyes, x, cy, s, u, f, t);
@@ -809,20 +868,21 @@ $('tTouch').onpointerdown = e => {
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
 // 눈 고르기: 작은 화면에 표정을 번갈아 보여 줘요
-S.eyes = store.get('eyes') === '' ? 5 : Math.min(5, Math.max(0, parseInt(store.get('eyes')) || 0));
-EYES.forEach((n, i) => {
+S.eyes = ORDER.includes(parseInt(store.get('look'))) ? parseInt(store.get('look')) : 6;
+ORDER.forEach((i, at) => {
+  const n = EYES[i];
   const b = document.createElement('button'), c = document.createElement('canvas');
-  c.width = 300; c.height = 150; b.type = 'button'; b.setAttribute('role', 'radio'); b.append(c, `${i + 1}. ${n}`);
-  b.onclick = () => { S.eyes = i; store.set('eyes', String(i)); mark(); };
+  c.width = 300; c.height = 150; b.type = 'button'; b.setAttribute('role', 'radio'); b.append(c, `${at + 1}. ${n}`);
+  b.onclick = () => { S.eyes = i; store.set('look', String(i)); mark(); };
   $('eyes').append(b);
 });
-const mark = () => [...$('eyes').children].forEach((b, i) => b.setAttribute('aria-checked', String(i === S.eyes)));
+const mark = () => [...$('eyes').children].forEach((b, i) => b.setAttribute('aria-checked', String(ORDER[i] === S.eyes)));
 mark();
 function preview() {
   if (S.on || document.hidden) return;
   const now = performance.now(), step = Math.floor(now / 1500) % 4, calm = { open: now % 2900 < 130 ? .05 : 1, happy: 0, sad: 0, wow: 0, gx: Math.sin(now / 900) * .7, gy: 0, bg: '#0b1116' };
   const f = Object.assign(calm, [{}, { happy: 1 }, { wow: 1, open: 1 }, { sad: 1, open: 1 }][step]);
-  [...$('eyes').querySelectorAll('canvas')].forEach((c, i) => { const x = c.getContext('2d'); x.fillStyle = '#0b1116'; x.fillRect(0, 0, 300, 150); if (i === 5) buddy(x, 146, 90, 16, { ...f, mouth: 0 }, now); else for (const s of [-1, 1]) eye(x, i, 150 + s * 70, 76, s, 24, f, now); });
+  [...$('eyes').querySelectorAll('canvas')].forEach((c, at) => { const i = ORDER[at], x = c.getContext('2d'); x.fillStyle = '#0b1116'; x.fillRect(0, 0, 300, 150); if (i === 6) feel(x, 150, 78, 17, Object.keys(MOODS)[Math.floor(now / 1300) % 16], 1, 0, 0, now); else if (i === 5) buddy(x, 146, 90, 16, { ...f, mouth: 0 }, now); else for (const s of [-1, 1]) eye(x, i, 150 + s * 70, 76, s, 24, f, now); });
 }
 preview(); setInterval(preview, 90);
 
