@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1116">
+<title>로봇 얼굴</title>
+<link rel="icon" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<style>
+:root{--bg:#0b1116;--panel:#141d25;--line:#2a3742;--text:#e9f1f5;--dim:#9db0bc;--eye:#7be3f2;--warm:#ff8b6b}
+*{box-sizing:border-box;margin:0}
+html{color-scheme:dark}
+html,body{height:100%;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,"Noto Sans KR",sans-serif;-webkit-tap-highlight-color:transparent}
+button,input{font:inherit;color:inherit}
+#face{position:fixed;inset:0;display:none;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+#face canvas{width:100%;height:100%;display:block}
+#say{position:absolute;left:8%;right:8%;bottom:5%;text-align:center;color:var(--dim);font-size:clamp(14px,2.6vw,20px);min-height:1.5em;pointer-events:none}
+#gear{position:absolute;top:10px;right:10px;width:48px;height:48px;border:0;background:none;color:var(--dim);opacity:.45;font-size:22px}
+#face.dim #clock,#face.dim #gear{opacity:.18}
+#clock{position:absolute;top:18px;left:22px;color:var(--dim);opacity:.7;pointer-events:none;font-variant-numeric:tabular-nums}
+#setup{max-width:640px;margin:0 auto;padding:28px 20px 60px}
+h1{font-size:26px;line-height:1.3}
+h2{font-size:17px;margin:30px 0 8px}
+p,.hint{color:var(--dim)}
+.hint{font-size:14px;margin-top:6px}
+input[type=password],input[type=time]{width:100%;min-height:48px;padding:10px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+.btn{min-height:48px;padding:10px 18px;border:1px solid var(--line);border-radius:10px;background:var(--panel);cursor:pointer}
+.go{width:100%;margin-top:28px;border:0;background:var(--eye);color:#062028;font-weight:700;font-size:18px;min-height:56px}
+.btn:focus-visible,input:focus-visible,#gear:focus-visible{outline:3px solid var(--warm);outline-offset:2px}
+label.check{display:flex;gap:12px;align-items:flex-start;padding:10px 0}
+label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);flex:none}
+#result{margin-top:10px;min-height:1.5em}
+#meter{height:10px;border-radius:5px;background:var(--panel);overflow:hidden;margin-top:10px}
+#meter i{display:block;height:100%;width:100%;background:var(--eye);transform:scaleX(0);transform-origin:left}
+</style>
+</head>
+<body>
+<main id="setup">
+  <h1>로봇 얼굴</h1>
+  <p>이 폰이 로봇의 얼굴, 귀, 입이 돼요. AI 키나 로봇 팔이 없어도 표정부터 볼 수 있어요.</p>
+
+  <h2>1. 폰 시험하기</h2>
+  <div class="row">
+    <button class="btn" id="tMic">마이크</button>
+    <button class="btn" id="tSound">소리</button>
+    <button class="btn" id="tTouch">터치 속도</button>
+  </div>
+  <div id="meter"><i></i></div>
+  <div id="result" role="status"></div>
+
+  <h2>2. AI 키</h2>
+  <label for="key" class="hint">구글 Gemini API 키</label>
+  <input id="key" type="password" autocomplete="off" spellcheck="false">
+  <div class="hint">키는 이 폰에만 저장돼요. 대화 중에는 마이크 소리가 구글로 전송되니 개인정보는 말하지 마세요. 사용량에 따라 요금이 나올 수 있어요.</div>
+
+  <h2>3. 로봇 팔</h2>
+  <div class="row">
+    <button class="btn" id="arm">블루투스로 연결</button>
+    <button class="btn" id="armOff" hidden>팔 쉬게 하기</button>
+  </div>
+  <div class="hint" id="armState">팔이 아직 없으면 건너뛰세요.</div>
+
+  <h2>4. 반응과 알람</h2>
+  <label class="check"><input type="checkbox" id="clap" checked><span>박수 소리에 대답하기<br><span class="hint">기다리는 동안 마이크를 켜 두지만, 소리는 폰 안에서만 확인해요.</span></span></label>
+  <label class="check"><input type="checkbox" id="near"><span>손이나 사람이 다가오면 반응하기<br><span class="hint">앞 카메라를 써요. 영상은 저장하거나 보내지 않아요.</span></span></label>
+  <label for="alarm" class="hint">알람 시간 (비워 두면 꺼짐)</label>
+  <input id="alarm" type="time">
+
+  <button class="btn go" id="start">얼굴 켜기</button>
+  <p class="hint">켜진 뒤에는 화면을 눌러 말을 걸어요. 오른쪽 위 톱니를 누르면 이 화면으로 돌아와요.</p>
+</main>
+
+<div id="face">
+  <canvas id="cv"></canvas>
+  <div id="clock"></div>
+  <div id="say" role="status"></div>
+  <button id="gear" aria-label="설정">⚙</button>
+</div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const MODEL = 'models/gemini-3.8-live';
+const VOICE = 'Puck';
+const PERSONA = '너는 책상 옆에 사는 작은 로봇이야. 항상 한국어로, 친한 친구처럼 짧게 한두 문장으로 말해. ' +
+  '몸을 움직이거나 표정을 바꾸고 싶으면 도구를 써. 알람 부탁을 받으면 set_alarm을 써. 모르는 것은 모른다고 말해.';
+const store = {
+  get(k) { try { return localStorage.getItem('robot.' + k) || ''; } catch { return ''; } },
+  set(k, v) { try { localStorage.setItem('robot.' + k, v); } catch {} }
+};
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const S = { on: false, talk: 'idle', mood: 'calm', moodUntil: 0, level: 0, alarmOn: false, alarmAt: 0, alarmDone: '', quiet: 0, lastArm: 0, greetAfter: 0, used: Date.now() };
+const setMood = (m, ms = 6000) => { S.mood = m; S.moodUntil = Date.now() + ms; };
+let sayTimer = 0;
+function say(t, ms = 5000) { $('say').textContent = t; clearTimeout(sayTimer); if (t && ms) sayTimer = setTimeout(() => $('say').textContent = '', ms); }
+
+// ---------- 소리 ----------
+let out, outAt = 0, playing = new Set();
+function speaker() {
+  if (!out) out = new AudioContext({ sampleRate: 24000 });
+  if (out.state === 'suspended') out.resume();
+  return out;
+}
+function beep(f, ms, at = 0, vol = .25) {
+  const c = speaker(), o = c.createOscillator(), g = c.createGain(), t = c.currentTime + at;
+  o.frequency.value = f; o.connect(g).connect(c.destination);
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + .01);
+  g.gain.setValueAtTime(vol, t + ms / 1000 - .02); g.gain.linearRampToValueAtTime(0, t + ms / 1000);
+  o.start(t); o.stop(t + ms / 1000);
+  S.quiet = Math.max(S.quiet, Date.now() + at * 1000 + ms + 500);
+}
+function playPcm(b64) {
+  const c = speaker(), raw = atob(b64), n = raw.length >> 1, buf = c.createBuffer(1, Math.max(1, n), 24000), d = buf.getChannelData(0);
+  let peak = 0;
+  for (let i = 0; i < n; i++) {
+    let v = raw.charCodeAt(i * 2) | raw.charCodeAt(i * 2 + 1) << 8;
+    if (v > 32767) v -= 65536;
+    d[i] = v / 32768; peak = Math.max(peak, Math.abs(d[i]));
+  }
+  const s = c.createBufferSource(); s.buffer = buf; s.connect(c.destination);
+  outAt = Math.max(outAt, c.currentTime + .05);
+  s.start(outAt); s.peak = peak; s.from = outAt; outAt += buf.duration; s.to = outAt;
+  playing.add(s); s.onended = () => playing.delete(s);
+}
+function hush() { for (const s of playing) { try { s.stop(); } catch {} } playing.clear(); outAt = 0; }
+
+let mic, micOnChunk = null;
+async function openMic() {
+  if (mic) { if (mic.ctx.state === 'suspended') await mic.ctx.resume(); return mic; }
+  if (!navigator.mediaDevices) throw new Error('이 주소에서는 마이크를 쓸 수 없어요. https 주소로 여세요.');
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+  const ctx = new AudioContext({ sampleRate: 16000 });
+  const code = `registerProcessor('cap',class extends AudioWorkletProcessor{constructor(){super();this.b=new Int16Array(1600);this.n=0;this.p=0}
+    process(i){const c=i[0][0];if(c)for(const x of c){const v=Math.max(-1,Math.min(1,x));this.p=Math.max(this.p,Math.abs(v));this.b[this.n++]=v*32767;
+    if(this.n===1600){this.port.postMessage({pcm:this.b.slice(),peak:this.p});this.n=0;this.p=0}}return true}})`;
+  const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+  await ctx.audioWorklet.addModule(url);
+  URL.revokeObjectURL(url);
+  const node = new AudioWorkletNode(ctx, 'cap');
+  const zero = ctx.createGain(); zero.gain.value = 0;
+  ctx.createMediaStreamSource(stream).connect(node).connect(zero).connect(ctx.destination);
+  let calm = 0;
+  node.port.onmessage = e => {
+    const { pcm, peak } = e.data;
+    if (micOnChunk) micOnChunk(pcm, peak);
+    // 조용하다가 갑자기 커진 짧은 소리를 박수로 봐요
+    if (S.on && S.talk === 'idle' && !S.alarmOn && $('clap').checked && Date.now() > S.quiet && peak > .6 && calm < .15) {
+      setMood('surprised', 1500); startTalk('친구가 박수를 쳐서 너를 불렀어. 짧게 대답해 줘.');
+    }
+    calm = calm * .7 + peak * .3;
+  };
+  mic = { ctx, stream };
+  return mic;
+}
+function closeMic() { if (!mic) return; mic.stream.getTracks().forEach(t => t.stop()); mic.ctx.close(); mic = null; }
+
+// ---------- 로봇 팔 (블루투스) ----------
+const UART = '6e400001-b5a3-f393-e0a9-e50e24dcca9e', RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const arm = { dev: null, ch: null, rest: false, busy: Promise.resolve() };
+function armSend(line) {
+  if (!arm.ch) return;
+  if (line === 'off') arm.rest = true; else if (arm.rest) return;
+  S.lastArm = Date.now(); S.quiet = Math.max(S.quiet, Date.now() + 1500);
+  const b = new TextEncoder().encode(line + '\n');
+  arm.busy = arm.busy.then(async () => {
+    for (let i = 0; i < b.length; i += 20) await arm.ch.writeValue(b.slice(i, i + 20));
+  }).catch(() => {});
+}
+async function armOpen() {
+  const srv = await arm.dev.gatt.connect();
+  arm.ch = await (await srv.getPrimaryService(UART)).getCharacteristic(RX);
+  arm.rest = false;
+  $('armState').textContent = '연결됐어요. 팔 주변을 비워 두세요.';
+  $('armOff').hidden = false; $('armOff').textContent = '팔 쉬게 하기';
+}
+$('arm').onclick = async () => {
+  if (!navigator.bluetooth) { $('armState').textContent = '이 브라우저는 블루투스 연결이 안 돼요. 안드로이드 크롬에서 https 주소로 여세요.'; return; }
+  try {
+    const dev = await navigator.bluetooth.requestDevice({ filters: [{ name: 'DeskRobot' }, { services: [UART] }], optionalServices: [UART] });
+    if (arm.dev !== dev) dev.addEventListener('gattserverdisconnected', async () => {
+      arm.ch = null; $('armState').textContent = '팔 연결이 끊겨 다시 찾고 있어요.';
+      for (let i = 0; i < 20 && !arm.ch; i++) { await wait(3000); try { await armOpen(); } catch {} }
+      if (!arm.ch) $('armState').textContent = '팔을 찾지 못했어요. 다시 연결하세요.';
+    });
+    arm.dev = dev;
+    $('armState').textContent = '연결하는 중...';
+    await armOpen();
+  } catch (e) { $('armState').textContent = e.name === 'NotFoundError' ? '로봇 팔을 고르지 않았어요.' : '연결하지 못했어요. 팔의 전원을 확인하세요.'; }
+};
+$('armOff').onclick = () => {
+  if (arm.rest) { arm.rest = false; armSend('home'); $('armOff').textContent = '팔 쉬게 하기'; }
+  else { armSend('off'); $('armOff').textContent = '팔 깨우기'; }
+};
+
+// ---------- AI와 대화 ----------
+const TOOLS = [
+  ['move_body', '로봇의 몸과 고개를 움직인다', 'action', ['hi', 'dance', 'nod', 'shake', 'up', 'down', 'left', 'right', 'home']],
+  ['set_mood', '로봇의 표정을 바꾼다', 'mood', ['happy', 'surprised', 'sad', 'love', 'calm']],
+  ['set_alarm', '알람을 맞추거나 끈다. 24시간제 HH:MM, 끄려면 off', 'time', null]
+].map(([name, description, arg, list]) => ({ name, description, parameters: { type: 'OBJECT', required: [arg], properties: { [arg]: list ? { type: 'STRING', enum: list } : { type: 'STRING' } } } }));
+function runTool(name, a = {}) {
+  if (name === 'move_body') {
+    const m = { up: 'look 0 14', down: 'look 0 -14', left: 'look 35 0', right: 'look -35 0' }[a.action] || (['hi', 'dance', 'nod', 'shake', 'home'].includes(a.action) ? a.action : '');
+    if (!m) return '모르는 동작';
+    if (a.action === 'dance') setMood('happy', 6000);
+    armSend(m); return arm.ch && !arm.rest ? 'ok' : '팔이 연결되지 않아 움직이지 못함';
+  }
+  if (name === 'set_mood') { setMood(['happy', 'surprised', 'sad', 'love'].includes(a.mood) ? a.mood : 'calm'); return 'ok'; }
+  if (name === 'set_alarm') {
+    const t = String(a.time || '');
+    if (t === 'off') setAlarm('');
+    else {
+      const m = /^(\d{1,2}):(\d{2})$/.exec(t);
+      if (!m || m[1] > 23 || m[2] > 59) return '시간을 알아듣지 못함';
+      setAlarm(m[1].padStart(2, '0') + ':' + m[2]);
+    }
+    return 'ok';
+  }
+  return '없는 도구';
+}
+let flat = store.get('flat') === '1', session = null;
+function b64(pcm) { const u = new Uint8Array(pcm.buffer); let s = ''; for (let i = 0; i < u.length; i += 4096) s += String.fromCharCode.apply(null, u.subarray(i, i + 4096)); return btoa(s); }
+
+function converse(key, hello, useFlat) {
+  return new Promise(done => {
+    const ws = new WebSocket('wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=' + encodeURIComponent(key));
+    let ready = false, turnDone = true, heard = Date.now(), why = '', closed = false, chain = Promise.resolve();
+    const send = o => ws.readyState === 1 && ws.send(JSON.stringify(o));
+    const end = () => {
+      if (closed) return; closed = true;
+      clearInterval(tick); clearTimeout(limit); micOnChunk = null; session = null; hush();
+      try { ws.close(); } catch {}
+      done({ ready, why });
+    };
+    session = { end };
+    const limit = setTimeout(() => { if (!ready) { why = why || '응답이 없어요'; end(); } }, 12000);
+    const tick = setInterval(() => {
+      if (!ready) return;
+      const speaking = playing.size > 0 || !turnDone;
+      if (speaking) { S.talk = 'speaking'; heard = Date.now(); }
+      else if (S.talk === 'speaking') { S.talk = 'listening'; S.quiet = Date.now() + 400; }
+      if (S.talk === 'listening' && Date.now() - heard > 15000) end();
+    }, 100);
+    ws.onopen = () => {
+      const audio = { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } } };
+      const now = new Date().toLocaleString('ko-KR', { dateStyle: 'full', timeStyle: 'short' });
+      send({ setup: { model: MODEL, ...(useFlat ? audio : { generationConfig: audio }), systemInstruction: { parts: [{ text: PERSONA + ' 지금은 ' + now + '이야.' }] }, inputAudioTranscription: {}, tools: [{ functionDeclarations: TOOLS }] } });
+    };
+    ws.onmessage = e => { chain = chain.then(async () => {
+      let d; try { d = JSON.parse(typeof e.data === 'string' ? e.data : await e.data.text()); } catch { return; }
+      if (closed) return;
+      if (d.setupComplete) {
+        ready = true; heard = Date.now(); S.talk = 'listening'; say('');
+        micOnChunk = (pcm, peak) => {
+          // 로봇이 말하는 동안에는 자기 목소리를 듣지 않게 빈 소리를 보내요
+          const mute = S.talk === 'speaking' || Date.now() < S.quiet;
+          send({ realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: b64(mute ? new Int16Array(pcm.length) : pcm) } } });
+        };
+        send({ realtimeInput: { text: hello } });
+      }
+      const c = d.serverContent;
+      if (c) {
+        if (c.interrupted) { hush(); turnDone = true; }
+        for (const p of c.modelTurn?.parts || []) if (p.inlineData?.data) { turnDone = false; S.talk = 'speaking'; playPcm(p.inlineData.data); }
+        if (c.inputTranscription) heard = Date.now();
+        if (c.turnComplete) turnDone = true;
+      }
+      if (d.toolCall) send({ toolResponse: { functionResponses: (d.toolCall.functionCalls || []).map(f => ({ id: f.id, name: f.name, response: { result: runTool(f.name, f.args) } })) } });
+      if (d.goAway) end();
+    }); };
+    ws.onclose = e => { why = why || e.reason || (ready ? '' : '연결이 거절됐어요'); chain.then(end); };
+  });
+}
+async function startTalk(hello = '친구가 방금 너를 불렀어. 짧게 인사해 줘.') {
+  if (S.talk !== 'idle') return;
+  const key = $('key').value.trim();
+  if (!key) {                                    // 키가 없으면 정해진 말과 몸짓만
+    setMood('happy', 3000); beep(1200, 90); beep(1600, 120, .12); armSend('hi');
+    say('안녕! AI 키를 넣으면 나랑 대화할 수 있어.'); return;
+  }
+  S.talk = 'connecting'; say('연결하는 중', 0); beep(1200, 70);
+  try {
+    await openMic();
+    let r = await converse(key, hello, flat);
+    if (!r.ready && S.on && !S.alarmOn && r.why !== 'stop') {    // 구글 문서의 설정 모양이 두 가지라 한 번 더 해 봐요
+      const r2 = await converse(key, hello, !flat);
+      if (r2.ready) { flat = !flat; store.set('flat', flat ? '1' : '0'); r = r2; }
+      else if (r2.why && r2.why !== '연결이 거절됐어요') r = r2;
+    }
+    if (!r.ready && S.on && !S.alarmOn) { setMood('sad', 4000); beep(500, 160); beep(380, 240, .2); say('연결하지 못했어요. 와이파이와 AI 키를 확인하세요. ' + String(r.why).slice(0, 120), 12000); }
+    else { say(''); beep(900, 80); }
+  } catch (e) { setMood('sad', 4000); say(e.name === 'NotAllowedError' ? '마이크를 허용해야 대화할 수 있어요.' : e.message || '문제가 생겼어요.', 10000); }
+  S.talk = 'idle'; S.quiet = Date.now() + 1200; S.greetAfter = Date.now() + 30000; armSend('home');
+  if (!$('clap').checked) closeMic();
+}
+
+// ---------- 알람 ----------
+function setAlarm(t) { $('alarm').value = t; store.set('alarm', t); S.alarmDone = ''; }
+function stopAlarm() { S.alarmOn = false; setMood('happy', 4000); armSend('home'); say('좋은 하루 보내!'); }
+setInterval(() => {
+  if (!S.on) return;
+  const d = new Date(), hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'), id = d.toDateString() + hm;
+  $('clock').textContent = hm + ($('alarm').value ? '  ·  알람 ' + $('alarm').value : '');
+  if ($('alarm').value === hm && S.alarmDone !== id) {
+    S.alarmDone = id; S.alarmOn = true; S.alarmAt = Date.now();
+    if (session) session.end();
+    say('화면을 누르면 알람이 꺼져요', 0); armSend('dance');
+  }
+  if (S.alarmOn) {
+    if (Date.now() - S.alarmAt > 180000) { S.alarmOn = false; say(''); }
+    else { beep(2000, 130, 0, .5); beep(2400, 180, .2, .5); if ((Date.now() - S.alarmAt) % 8000 < 1000) armSend('dance'); }
+  }
+}, 1000);
+
+// ---------- 다가오면 반응 (앞 카메라, 폰 안에서만) ----------
+let cam = null;
+async function openCam() {
+  if (cam) return;
+  const v = document.createElement('video'); v.muted = true; v.playsInline = true;
+  v.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 160, height: 120, frameRate: 10 } });
+  await v.play();
+  const c = document.createElement('canvas'); c.width = 24; c.height = 18;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  let old = null, hits = 0;
+  cam = { v, timer: setInterval(() => {
+    // 팔이 움직이면 카메라도 움직이니 그동안은 보지 않아요
+    if (S.talk !== 'idle' || S.alarmOn || Date.now() - S.lastArm < 3500 || Date.now() < S.greetAfter) { old = null; hits = 0; return; }
+    g.drawImage(v, 0, 0, 24, 18);
+    const p = g.getImageData(0, 0, 24, 18).data, now = new Float32Array(432);
+    let ch = 0;
+    for (let i = 0; i < 432; i++) { now[i] = p[i * 4] * .3 + p[i * 4 + 1] * .6 + p[i * 4 + 2] * .1; if (old && Math.abs(now[i] - old[i]) > 22) ch++; }
+    hits = old && ch / 432 > .3 ? hits + 1 : 0;
+    old = now;
+    if (hits >= 2) { hits = 0; S.greetAfter = Date.now() + 60000; setMood('happy', 3000); armSend('hi'); startTalk('친구가 방금 가까이 왔어. 짧게 인사해 줘.'); }
+  }, 250) };
+}
+function closeCam() { if (!cam) return; clearInterval(cam.timer); cam.v.srcObject.getTracks().forEach(t => t.stop()); cam = null; }
+
+// ---------- 얼굴 그리기: 느린 폰을 위해 작은 화면에 초당 30번만 ----------
+const cv = $('cv'), g = cv.getContext('2d', { alpha: false });
+const F = { w: 1, h: 1, open: 1, sq: 1, gx: 0, gy: 0, tx: 0, ty: 0, arc: 0, sad: 0, mouth: 0, love: 0, dim: 0 };
+let blinkAt = 0, lookAt = 0, last = 0;
+function size() { const r = Math.min(1, 960 / innerWidth); cv.width = Math.round(innerWidth * r); cv.height = Math.round(innerHeight * r); }
+addEventListener('resize', size);
+function draw(t) {
+  if (!S.on) return;
+  requestAnimationFrame(draw);
+  if (t - last < 31) return;
+  const k = Math.min(1, (t - last) / 110); last = t;
+  const now = Date.now(), W = cv.width, H = cv.height;
+  if (now > S.moodUntil) S.mood = 'calm';
+  const hr = new Date().getHours(), sleepy = S.talk === 'idle' && S.mood === 'calm' && !S.alarmOn && (hr >= 23 || hr < 6);
+  if (t > lookAt) {
+    lookAt = t + 3000 + Math.random() * 4000;
+    const idle = S.talk === 'idle' && !S.alarmOn;
+    F.tx = idle ? Math.random() * 2 - 1 : 0; F.ty = idle ? Math.random() * 1.2 - .6 : 0;
+    if (idle && !sleepy && now - S.lastArm > 5000) armSend(`look ${Math.round(-F.tx * 20)} ${Math.round(-F.ty * 8)}`);
+  }
+  if (t > blinkAt + 140) blinkAt = t + 2200 + Math.random() * 3500;
+  const blink = t > blinkAt && !S.alarmOn;
+  let lv = 0;
+  if (S.talk === 'speaking' && out) for (const s of playing) if (out.currentTime >= s.from && out.currentTime < s.to) lv = s.peak * (.55 + .45 * Math.sin(t / 45));
+  const to = (n, v, q = k) => F[n] += (v - F[n]) * q, m = S.alarmOn ? 'surprised' : S.mood;
+  to('open', blink ? .06 : sleepy ? .1 : 1, blink ? .8 : k); to('w', m === 'surprised' ? 1.2 : 1); to('h', m === 'surprised' ? 1.15 : 1);
+  to('arc', m === 'happy' ? 1 : 0); to('sad', m === 'sad' ? 1 : 0); to('love', m === 'love' ? 1 : 0);
+  to('gx', F.tx); to('gy', F.ty); to('mouth', lv, .5);
+  // 화면 자국을 줄이려고 10분 동안 쓰지 않으면 어둡게 하고, 얼굴 자리를 천천히 옮겨요
+  if (S.talk !== 'idle' || S.alarmOn || S.mood !== 'calm') S.used = now;
+  const dim = now - S.used > 600000 || sleepy;
+  to('dim', dim ? 1 : 0);
+  g.globalAlpha = 1; g.fillStyle = F.dim > .5 ? '#000' : '#0b1116'; g.fillRect(0, 0, W, H);
+  g.globalAlpha = 1 - F.dim * .75;
+  $('face').classList.toggle('dim', dim);
+  const driftX = Math.sin(now / 97000) * W * .03, driftY = Math.cos(now / 71000) * H * .03;
+  const cx = W * .5 + driftX, u = Math.min(W / 16, H / 8), cy = H * .43 + driftY + F.gy * u * .5, col = m === 'love' ? '#ff8b6b' : '#7be3f2';
+  g.fillStyle = col;
+  for (const s of [-1, 1]) {
+    const x = cx + s * u * 3 + F.gx * u * .8, w = u * 1.9 * F.w, h = Math.max(u * .18, u * 2.9 * F.h * F.open);
+    if (F.love > .5) {
+      const q = u * 1.15; g.beginPath(); g.moveTo(x, cy + q); g.bezierCurveTo(x - q * 2.1, cy - q * .3, x - q * .9, cy - q * 1.7, x, cy - q * .55); g.bezierCurveTo(x + q * .9, cy - q * 1.7, x + q * 2.1, cy - q * .3, x, cy + q); g.fill(); continue;
+    }
+    g.beginPath(); g.roundRect(x - w / 2, cy - h / 2, w, h, Math.min(w, h) / 2); g.fill();
+    g.globalAlpha = 1; g.fillStyle = F.dim > .5 ? '#000' : '#0b1116';
+    if (F.arc > .02 && F.open > .5) { g.beginPath(); g.ellipse(x, cy + h / 2 + u * (1.9 - F.arc * 2.35), w * .62, u * 1.35, 0, 0, 7); g.fill(); g.fillRect(x - w, cy + h / 2 + u * (1.9 - F.arc * 2.35), w * 2, u * 2.4); }
+    if (F.sad > .02 && F.open > .5) { g.save(); g.translate(x, cy - h / 2); g.rotate(s * .38); g.fillRect(-w, -u * 1.4, w * 2, u * (.75 + F.sad * .95)); g.restore(); }
+    g.fillStyle = col; g.globalAlpha = 1 - F.dim * .75;
+  }
+  const my = cy + u * 2.35;
+  if (S.talk === 'speaking') { const h = u * (.18 + F.mouth * 1.3); g.beginPath(); g.roundRect(cx - u * .9, my - h / 2, u * 1.8, h, Math.min(h / 2, u * .5)); g.fill(); }
+  else if (S.talk === 'listening') for (let i = 0; i < 3; i++) { g.beginPath(); g.arc(cx + (i - 1) * u * .8, my, u * ((t / 300 | 0) % 3 === i ? .26 : .14), 0, 7); g.fill(); }
+  else if (S.talk === 'connecting') { g.beginPath(); g.roundRect(cx - u * 1.2 + (Math.sin(t / 300) + 1) * u * .8, my, u * .8, u * .14, u * .07); g.fill(); }
+}
+
+// ---------- 켜기와 끄기 ----------
+let lock = null;
+async function awake() { try { lock = await navigator.wakeLock.request('screen'); } catch {} }
+document.addEventListener('visibilitychange', () => { if (S.on && !document.hidden) awake(); });
+$('start').onclick = async () => {
+  store.set('key', $('key').value.trim()); store.set('alarm', $('alarm').value);
+  store.set('clap', $('clap').checked ? '1' : '0'); store.set('near', $('near').checked ? '1' : '0');
+  micOnChunk = null; speaker();
+  $('setup').style.display = 'none'; $('face').style.display = 'block';
+  S.on = true; S.quiet = Date.now() + 2000; S.greetAfter = Date.now() + 5000; size(); requestAnimationFrame(draw);
+  try { await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); } catch {}
+  size(); awake(); setMood('happy', 2500); beep(1500, 90); beep(2000, 120, .12);
+  let msg = '화면을 눌러 말을 걸어 봐';
+  if ($('clap').checked) try { await openMic(); } catch { msg = '마이크를 쓸 수 없어 박수에는 반응하지 못해요.'; }
+  if ($('near').checked) try { await openCam(); } catch { msg = '카메라를 쓸 수 없어 다가와도 알지 못해요.'; }
+  say(msg);
+};
+$('gear').onclick = e => {
+  e.stopPropagation();
+  S.on = false; S.alarmOn = false; if (session) session.end(); closeCam(); closeMic(); hush(); armSend('home');
+  if (lock) { lock.release().catch(() => {}); lock = null; }
+  if (document.fullscreenElement) document.exitFullscreen();
+  $('face').style.display = 'none'; $('setup').style.display = '';
+};
+$('face').onclick = () => {
+  if (S.alarmOn) stopAlarm();
+  else if (S.talk === 'idle') startTalk();
+  else if (session) session.end();
+};
+
+// ---------- 폰 시험 ----------
+$('tMic').onclick = async () => {
+  const r = $('result'); r.textContent = '5초 동안 말하거나 박수를 쳐 보세요.';
+  let top = 0;
+  try {
+    await openMic();
+    micOnChunk = (_, p) => { top = Math.max(top, p); $('meter').firstElementChild.style.transform = `scaleX(${p})`; };
+    await wait(5000);
+    r.textContent = top > .3 ? '마이크가 잘 들려요.' : top > .02 ? '들리지만 소리가 작아요. 마이크 구멍을 닦아 보세요.' : '소리가 들어오지 않아요.';
+  } catch (e) { r.textContent = e.name === 'NotAllowedError' ? '마이크를 허용해 주세요.' : e.message; }
+  micOnChunk = null; $('meter').firstElementChild.style.transform = 'scaleX(0)'; if (!S.on) closeMic();
+};
+$('tSound').onclick = () => { [784, 988, 1175, 1568].forEach((f, i) => beep(f, 160, i * .18, .4)); $('result').textContent = '네 음이 들리면 정상이에요. 안 들리면 미디어 음량을 올리세요.'; };
+let taps = null;
+$('tTouch').onpointerdown = e => {
+  const t = e.timeStamp;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    taps = taps || []; taps.push(performance.now() - t);
+    if (taps.length < 5) { $('result').textContent = `같은 버튼을 ${5 - taps.length}번 더 누르세요.`; return; }
+    const ms = Math.round(taps.sort((a, b) => a - b)[2]); taps = null;
+    $('result').textContent = `화면 반응: 약 ${ms}ms. ` + (ms < 120 ? '로봇 얼굴로 쓰기에 충분해요.' : ms < 300 ? '조금 느리지만 쓸 수 있어요.' : '많이 느려요. 다른 앱을 닫거나 폰을 초기화해 보세요.');
+  }));
+};
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
+$('key').value = store.get('key'); $('alarm').value = store.get('alarm');
+if (store.get('clap') === '0') $('clap').checked = false;
+$('near').checked = store.get('near') === '1';
+</script>
+</body>
+</html>
