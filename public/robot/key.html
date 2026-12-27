@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>키 옮기기</title><link rel="icon" href="icon-192.png">
+<style>html{color-scheme:dark}body{margin:0;background:#0b1116;color:#e9f1f5;font:16px/1.6 system-ui,"Noto Sans KR",sans-serif}
+main{max-width:520px;margin:0 auto;padding:32px 20px}h1{font-size:26px;margin:0 0 8px}p{color:#9db0bc;margin:0 0 16px}
+input,button{box-sizing:border-box;width:100%;min-height:50px;font:inherit;border-radius:10px;padding:10px 14px}
+input{background:#141d25;color:inherit;border:1px solid #2a3742}button{margin-top:12px;border:0;background:#f28c5e;color:#2b1208;font-weight:700;cursor:pointer}
+#q{display:none;margin-top:20px;background:#fff;padding:16px;border-radius:10px}#q svg{display:block;width:100%;height:auto}#m{margin-top:12px;min-height:1.6em}</style></head>
+<body><main><h1>키를 로봇 폰으로 옮기기</h1>
+<p>컴퓨터에서 복사한 키를 여기에 붙여 넣으면 QR코드가 나와요. 로봇 폰의 얼굴 화면에서 <b>QR로 키 가져오기</b>를 눌러 비추세요.</p>
+<label for="k">Claude API 키</label><input id="k" type="password" autocomplete="off" spellcheck="false">
+<button id="b">QR코드 보기</button><div id="q"></div><p id="m" role="status">키는 이 컴퓨터 안에서만 QR코드로 바뀌고, 어디로도 전송하거나 저장하지 않아요.</p></main>
+<script src="qrcode.js"></script><script>
+const $=i=>document.getElementById(i);let t=0;
+function clear(m){clearTimeout(t);$('q').style.display='none';$('q').innerHTML='';$('k').value='';$('m').textContent=m}
+$('b').onclick=()=>{const k=$('k').value.trim();
+ if(!/^sk-ant-[\w-]{20,200}$/.test(k)){$('m').textContent='키가 sk-ant- 로 시작하는지 확인하고 전체를 붙여 넣으세요.';return}
+ const q=qrcode(0,'M');q.addData(k);q.make();$('q').innerHTML=q.createSvgTag({cellSize:4,margin:12,scalable:true});$('q').style.display='block';$('k').value='';
+ $('m').textContent='로봇 폰으로 비추세요. 이 QR코드가 곧 키이니 다른 사람에게 보여 주거나 캡처하지 마세요. 90초 뒤에 사라져요.';
+ clearTimeout(t);t=setTimeout(()=>clear('QR코드를 지웠어요. 다시 필요하면 키를 붙여 넣으세요.'),90000)};
+</script></body></html>

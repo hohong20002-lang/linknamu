@@ -53,6 +53,9 @@ label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);
   <h2>2. AI 키</h2>
   <label for="key" class="hint">Claude API 키</label>
   <input id="key" type="password" autocomplete="off" spellcheck="false">
+  <button class="btn" id="scan" style="margin-top:10px">QR로 키 가져오기</button>
+  <div class="hint" id="scanState" role="status"></div>
+  <video id="scanView" muted playsinline hidden style="width:100%;max-height:60vh;border-radius:10px;margin-top:10px;background:#000"></video>
   <div class="hint">키는 이 폰에만 저장돼요. 말소리는 크롬의 음성 인식(구글)이 글로 바꾸고, 그 글이 Claude(Anthropic)로 전송돼요. 개인정보는 말하지 마세요. 사용한 만큼 요금이 나와요.</div>
 
   <h2>3. 로봇 팔</h2>
@@ -440,6 +443,39 @@ $('face').onclick = () => {
   if (S.alarmOn) stopAlarm();
   else if (S.talk === 'idle') startTalk();
   else if (session) session.end();
+};
+
+// ---------- 컴퓨터의 QR코드로 키 받기 (key.html) ----------
+let scanning = null;
+$('scan').onclick = async () => {
+  if (scanning) { scanning(); return; }
+  const v = $('scanView'), m = $('scanState');
+  let stream, on = true;
+  const stop = scanning = (text = '') => { on = false; scanning = null; if (stream) stream.getTracks().forEach(t => t.stop()); v.srcObject = null; v.hidden = true; $('scan').textContent = 'QR로 키 가져오기'; m.textContent = text; };
+  $('scan').textContent = '그만하기'; m.textContent = '컴퓨터에 뜬 QR코드를 비추세요.';
+  try {
+    let read = null;
+    if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats()).includes('qr_code')) {
+      const d = new BarcodeDetector({ formats: ['qr_code'] });
+      read = async () => (await d.detect(v))[0]?.rawValue;
+    } else {
+      if (!window.jsQR) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'jsqr.js'; s.onload = ok; s.onerror = no; document.head.append(s); });
+      const c = document.createElement('canvas'), x = c.getContext('2d', { willReadFrequently: true });
+      read = async () => { const k = Math.min(1, 800 / v.videoWidth); c.width = v.videoWidth * k; c.height = v.videoHeight * k; x.drawImage(v, 0, 0, c.width, c.height); return jsQR(x.getImageData(0, 0, c.width, c.height).data, c.width, c.height)?.data; };
+    }
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } } });
+    if (!on) { stream.getTracks().forEach(t => t.stop()); return; }
+    v.srcObject = stream; v.hidden = false; await v.play();
+    const until = Date.now() + 90000;
+    while (on) {
+      const s = await read().catch(() => '');
+      if (!on) return;
+      if (s && /^sk-ant-[\w-]{20,200}$/.test(s)) { $('key').value = s; store.set('claude', s); stop('키를 넣었어요. 이제 얼굴 켜기를 누르세요.'); return; }
+      if (s) m.textContent = '이 QR코드는 키가 아니에요. 키 옮기기 화면의 QR코드를 비추세요.';
+      if (Date.now() > until) { stop('QR코드를 찾지 못했어요. 다시 해 보세요.'); return; }
+      await wait(200);
+    }
+  } catch (e) { stop(e.name === 'NotAllowedError' ? '카메라를 허용해 주세요.' : 'QR코드를 읽을 수 없어요. 다시 해 보세요.'); }
 };
 
 // ---------- 폰 시험 ----------
