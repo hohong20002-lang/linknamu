@@ -89,7 +89,7 @@ label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);
   <div class="meter"><i id="teachBar"></i></div>
   <label for="sens" class="hint">이름을 알아듣는 정도</label>
   <select id="sens" class="btn" style="width:100%"><option value="low">까다롭게 (엉뚱할 때 대답하면)</option><option value="mid" selected>보통</option><option value="high">너그럽게 (잘 못 알아들으면)</option></select>
-  <label class="check"><input type="checkbox" id="barge" checked><span>로봇이 말할 때 끼어들기<br><span class="hint">조금 크게 말하거나 화면을 누르면 멈추고 들어요. 아무 말이 없으면 이어서 말해요. 자꾸 혼자 멈추면 끄세요.</span></span></label>
+  <label class="check"><input type="checkbox" id="barge" checked><span>로봇이 말할 때 끼어들기<br><span class="hint">조금 크게 말하거나 화면을 누르면 멈추고 들어요. 아무 말이 없으면 이어서 말해요. 자꾸 혼자 멈추면 끄세요.<b id="bargeNote"></b></span></span></label>
   <label class="check"><input type="checkbox" id="clap"><span>박수 소리에 대답하기<br><span class="hint">기다리는 동안 마이크를 켜 두지만, 소리는 폰 안에서만 확인해요.</span></span></label>
   <label class="check"><input type="checkbox" id="near"><span>손이나 사람이 다가오면 반응하기<br><span class="hint">앞 카메라를 써요. 영상은 저장하거나 보내지 않아요.</span></span></label>
   <label for="alarm" class="hint">알람 시간 (비워 두면 꺼짐)</label>
@@ -152,10 +152,11 @@ function hush() { speechSynthesis.cancel(); }
 const MIC_MODES = [{ autoGainControl: true, noiseSuppression: true, echoCancellation: false }, { autoGainControl: true, noiseSuppression: true, echoCancellation: true }, { autoGainControl: false, noiseSuppression: false, echoCancellation: false }];
 let micMode = (parseInt(store.get('mic')) || 0) % 3;
 let mic, micOnChunk = null;
-async function openMic() {
+async function openMic(mode = micMode) {
+  if (mic && mic.mode !== mode) closeMic();
   if (mic) { if (mic.ctx.state === 'suspended') await mic.ctx.resume(); return mic; }
   if (!navigator.mediaDevices) throw new Error('이 주소에서는 마이크를 쓸 수 없어요. https 주소로 여세요.');
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { ...MIC_MODES[micMode], channelCount: 1 } });
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { ...MIC_MODES[mode], channelCount: 1 } });
   const ctx = new AudioContext({ sampleRate: 16000 });
   const code = `registerProcessor('cap',class extends AudioWorkletProcessor{constructor(){super();this.b=new Int16Array(1600);this.n=0;this.p=0}
     process(i){const c=i[0][0];if(c)for(const x of c){const v=Math.max(-1,Math.min(1,x));this.p=Math.max(this.p,Math.abs(v));this.b[this.n++]=v*32767;
@@ -178,7 +179,7 @@ async function openMic() {
     calm = calm * .7 + peak * .3;
   };
   if (ctx.state === 'suspended') await ctx.resume();
-  mic = { ctx, stream };
+  mic = { ctx, stream, mode };
   return mic;
 }
 function closeMic() { if (!mic) return; mic.stream.getTracks().forEach(t => t.stop()); mic.ctx.close(); mic = null; }
@@ -323,30 +324,65 @@ async function askClaude(key, system, history, stop) {   // 도구를 쓰면 결
 // ---------- 말하기: 문장마다 끊어 말하면서 사용자가 끼어드는지 들어요 ----------
 function phrases(text) {
   const out = [];
-  for (const s of text.replace(/[*_#`~>]|\p{Extended_Pictographic}/gu, '').match(/[^.!?。]+(?:\.(?=\d)[^.!?。]*)*[.!?。]*/g) || []) { const v = s.trim(); if (v) out.push(v); }
+  for (const s of text.replace(/[*_#`~>]|\p{Extended_Pictographic}/gu, '').match(/[^.!?。]+(?:\.(?=\d)[^.!?。]*)*[.!?。]*/g) || []) { const v = s.trim(); if (v) out.push(...(v.length < 26 ? [v] : v.split(/(?<=[^\d],)\s+/).flatMap(x => {       // 긴 문장은 숨 쉴 곳에서 나눠 틈을 만들어요
+    if (x.length < 38) return [x];
+    const w = x.split(' '); let a = '', k = 0; while (k < w.length - 1 && (a + w[k]).length < x.length / 2) a += w[k++] + ' ';
+    return [a.trim(), w.slice(k).join(' ')].filter(Boolean);
+  }))); }
   return out;
 }
 const rms = pcm => { let s = 0; for (const v of pcm) s += v * v; return Math.sqrt(s / pcm.length) / 32768; };
+// 말하는 중에 끼어드는 목소리 찾기. 폰마다 마이크 크기가 달라서 정해 둔 크기 대신, 로봇 목소리와 방 소리를 그때그때 배워서 견줘요
+const mid = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(s.length * p))] || 0; };
+const Barge = {
+  echo: [], low: [], room: [], last: [], heard: 0, top: 0,
+  quiet(v) { this.room.push(v); if (this.room.length > 40) this.room.shift(); },
+  noise() { return Math.max(.00008, mid(this.room, .4)); },
+  start() { this.last = []; this.soft = 0; },
+  over(v) {                                              // 로봇이 소리 내는 동안
+    const L = this.last; L.push(v); if (L.length > 6) L.shift();
+    let hit = false;
+    if (this.echo.length >= 25) {
+      const e = mid(this.echo.slice(0, -5), .92), l = this.low.length > 9 ? mid(this.low.slice(0, -5), .96) : Infinity, n = this.noise();
+      if (L.slice(-4).filter(x => x > e * 1.5 && x > n * 3).length >= 3) hit = true;          // 로봇 목소리보다 커요
+      if (L.length === 6 && Math.min(...L) > l * 2.2 && Math.min(...L) > n * 3) hit = true;   // 로봇이 숨 고르는 틈까지 소리가 차 있어요
+    }
+    this.echo.push(v); if (this.echo.length > 90) this.echo.shift();
+    if (L.length === 6) { this.low.push(Math.min(...L)); if (this.low.length > 90) this.low.shift(); }
+    return hit;
+  },
+  gap(v) { if (v > this.noise() * 2.2) this.soft++; else { this.soft = 0; this.quiet(v); } return this.soft; }   // 로봇이 조용한 틈
+};
+async function talkMic() {                               // 음성 인식이 마이크를 놓을 때까지 몇 번 더 열어 봐요
+  for (const [mode, ms] of [[2, 0], [2, 400], [micMode, 500], [micMode, 900]]) {
+    await wait(ms); if (S.talk !== 'connecting' && S.talk !== 'speaking') return false;
+    try {
+      Barge.heard = Barge.top = 0; micOnChunk = pcm => { const v = rms(pcm); if (v > 0) { Barge.heard++; Barge.quiet(v); } };
+      await openMic(mode); for (let i = 0; i < 9 && Barge.heard < 3; i++) await wait(100);
+      if (Barge.heard >= 3) return true;
+    } catch {}
+    closeMic();
+  }
+  return false;
+}
 async function speakAll(text, stop, { from = [], cut = true } = {}) {   // 끊겼으면 몇 번째 문장인지 돌려줘요
   const list = phrases(text), tail = from.length ? '\n출처: ' + from.join(', ') : '';
-  const ear = { playing: false, echo: .02, noise: .004, loud: 0, soft: 0, hit: false, since: 0 };
+  const ear = { playing: false, hit: false, since: 0, soft: 0 };
   S.barge = () => { ear.hit = true; speechSynthesis.cancel(); };           // 화면을 눌러도 끼어들 수 있어요
-  if (cut && $('barge').checked && mic) micOnChunk = pcm => {
-    const v = rms(pcm), age = Date.now() - ear.since;
-    if (ear.playing) {
-      // 로봇 목소리보다 확실히 크면 바로 멈춰요
-      if (age > 900 && v > Math.max(ear.echo * 1.7, .05)) { if (++ear.loud >= 3) S.barge(); } else { ear.loud = 0; ear.echo = Math.max(ear.echo * .995, v); }
-    } else if (age > 220) { if (v > Math.max(ear.noise * 4, .007)) ear.soft++; else { ear.soft = 0; ear.noise = ear.noise * .8 + v * .2; } }
+  if (cut && $('barge').checked) micOnChunk = pcm => {
+    const v = rms(pcm), age = Date.now() - ear.since; if (v > 0) Barge.heard++; Barge.top = Math.max(Barge.top, v);
+    if (ear.playing) { if (S.voice && age > 350 && Barge.over(v)) S.barge(); }
+    else if (age > 260) ear.soft = Barge.gap(v);
   };
   let i = 0;
   for (; i < list.length && !stop.ended && !ear.hit; i++) {
-    ear.playing = true; ear.since = Date.now(); ear.loud = 0;
+    ear.playing = true; ear.since = Date.now(); Barge.start();
     await speak(list[i], stop, tail);
     if (ear.hit) break;
-    ear.playing = false; ear.since = Date.now(); ear.soft = 0;
-    if (i < list.length - 1 && micOnChunk) {                                 // 문장 사이의 짧은 틈에 작은 목소리도 들어요
-      await wait(480);
-      if (ear.soft >= 2) { await wait(120); if (ear.soft >= 3) { ear.hit = true; i++; break; } }
+    ear.playing = false; ear.since = Date.now(); ear.soft = Barge.soft = 0;
+    if (i < list.length - 1 && micOnChunk && mic) {                                 // 문장 사이의 짧은 틈에 작은 목소리도 들어요
+      await wait(500);
+      if (ear.soft >= 1) { await wait(210); if (ear.soft >= 2) { ear.hit = true; i++; break; } }
     }
   }
   micOnChunk = null; S.barge = null; say('');
@@ -528,18 +564,19 @@ async function startTalk({ first = '네, 부르셨어요?', said = '' } = {}) {
         history.push({ role: 'user', content: heard }); heard = '';
       }
       S.talk = 'connecting';
-      if ($('barge').checked) openMic().catch(() => {});
+      const ready = $('barge').checked ? talkMic() : null;
       const a = await askClaude(key, system, history, stop);
+      if (ready) { const ok = await Promise.race([ready, wait(1500).then(() => null)]); store.set('bargeLast', ok ? 'ok' : 'no'); bargeNote(); }
       let left = a.words, spoken = '', falseCuts = 0;
       while (left && !stop.ended) {
-        const s = await speakAll(left, stop, { from: a.from, cut: falseCuts < 2 });
+        const s = await speakAll(left, stop, { from: a.from, cut: falseCuts < 3 });
         spoken += s.list.slice(0, s.at).join(' ') + ' ';
         if (!s.cut) break;
         closeMic(); await wait(250);
         heard = await listen(stop);
         if (heard) { history[history.length - 1].content = (spoken.trim() || '음,') + ' (여기까지 말했을 때 사용자가 끼어듦. 하려던 말: ' + s.list.slice(s.at).join(' ') + ')'; continue talking; }
         falseCuts++; left = s.list.slice(s.at).join(' ');                    // 아무 말이 없었으면 멈춘 곳부터 이어서 말해요
-        if (!stop.ended && falseCuts < 2) await openMic().catch(() => {});
+        if (!stop.ended && falseCuts < 3) { S.talk = 'connecting'; await talkMic(); }
       }
       closeMic();
     }
@@ -598,7 +635,7 @@ function closeCam() { if (!cam) return; clearInterval(cam.timer); cam.v.srcObjec
 
 // ---------- 눈 시안 5가지 ----------
 // c: 그리는 곳, k: 시안, s: 왼쪽 -1 오른쪽 1, u: 크기 단위, f: 표정 값(open, happy, sad, wow, gx, gy)
-const EYES = ['반짝 눈망울', '도트 전광판', '한 줄 라인', '고양이 눈', '빛의 고리', '몽글이 (캐릭터)', '기본 눈'];
+const EYES = ['반짝 눈망울', '도트 전광판', '한 줄 라인', '고양이 눈', '빛의 고리', '몽글이 (캐릭터)', '기본 눈', '노을 가드 (히어로 마스크)'];
 const ORDER = [6, 0, 1, 2, 3, 4, 5];                // 고르는 화면에 보이는 순서
 const MAIN = '#f28c5e', SOFT = '#ffe3d1', DEEP = '#7a2f14';
 function eye(c, k, x, y, s, u, f, t) {
@@ -700,6 +737,68 @@ function buddy(c, cx, cy, u, f, t) {
   else if (f.happy > .5) { P(-1, 4, ink, 3, 1); P(0, 5, ink); } else if (f.wow > .5) P(0, 4, ink, 1, 2); else if (f.sad > .5) { P(0, 4, ink); P(-1, 5, ink); P(1, 5, ink); } else P(0, 4, ink);
   if (f.sleep) { c.fillStyle = '#ded4ff'; c.font = `700 ${q * 4}px monospace`; for (let i = 0; i < 3; i++) { const k = (t / 2400 + i / 3) % 1; c.globalAlpha *= 1; c.fillText('z', cx + (11 + k * 5) * q, cy - (8 + k * 9) * q); } }
 }
+// ---------- 노을 가드: 화면 전체가 검은 유리 바이저인 직접 만든 히어로 마스크 ----------
+const NB = 45, BARS = Array(NB).fill(.1);
+const LIT = { love: [255, 110, 150], angry: [255, 60, 48], sad: [90, 170, 255], cry: [90, 170, 255], surprised: [255, 205, 120], excited: [255, 190, 90], dizzy: [185, 140, 255] };
+const HUE = [255, 122, 62];
+let shell = null, shellKey = '';
+function plate(W, H) {                                  // 움직이지 않는 금속 테두리는 한 번만 그려 둬요
+  const o = document.createElement('canvas'); o.width = W; o.height = H; const c = o.getContext('2d'), m = Math.min(W / 851, H / 393);
+  const X = v => v < 0 ? W + v * m : v * m, path = (pts, k = 1) => { c.beginPath(); pts.forEach(([x, y], i) => c[i ? 'lineTo' : 'moveTo'](x, y)); if (k) c.closePath(); };
+  let q = c.createRadialGradient(W / 2, H * .5, 0, W / 2, H * .5, W * .6); q.addColorStop(0, '#11151c'); q.addColorStop(1, '#05070a'); c.fillStyle = q; c.fillRect(0, 0, W, H);
+  const top = [[0, 0], [W, 0], [W, H * .3], [W * .9, H * .17], [W * .62, H * .17], [W * .57, H * .23], [W * .43, H * .23], [W * .38, H * .17], [W * .1, H * .17], [0, H * .3]];
+  const low = [[0, H], [W, H], [W, H * .66], [W * .87, H * .83], [W * .64, H * .83], [W * .6, H * .9], [W * .4, H * .9], [W * .36, H * .83], [W * .13, H * .83], [0, H * .66]];
+  for (const [pts, y0, y1, up] of [[top, 0, H * .3, 1], [low, H * .66, H, 0]]) {
+    q = c.createLinearGradient(0, y0, 0, y1); q.addColorStop(0, up ? '#1b2029' : '#343b48'); q.addColorStop(.55, up ? '#2c333f' : '#20262f'); q.addColorStop(1, up ? '#3b4351' : '#14181f');
+    c.save(); c.shadowColor = '#000'; c.shadowBlur = 26 * m; c.fillStyle = q; path(pts); c.fill(); c.restore();
+    c.save(); path(pts); c.clip();
+    c.globalAlpha = .035; c.strokeStyle = '#fff'; c.lineWidth = 1; for (let y = y0; y < y1; y += 3) { c.beginPath(); c.moveTo(0, y); c.lineTo(W, y); c.stroke(); }
+    c.globalAlpha = 1; q = c.createLinearGradient(0, 0, W, 0); q.addColorStop(0, 'rgba(0,0,0,.6)'); q.addColorStop(.3, 'rgba(255,255,255,.05)'); q.addColorStop(.5, 'rgba(255,255,255,.1)'); q.addColorStop(.7, 'rgba(255,255,255,.05)'); q.addColorStop(1, 'rgba(0,0,0,.6)'); c.fillStyle = q; c.fillRect(0, 0, W, H);
+    c.lineWidth = 1.4 * m; c.strokeStyle = 'rgba(0,0,0,.55)';                                                   // 판이 나뉘는 선
+    for (const s of [-1, 1]) { path(up ? [[W / 2 + s * W * .17, 0], [W / 2 + s * W * .12, H * .17]] : [[W / 2 + s * W * .14, H * .83], [W / 2 + s * W * .2, H]], 0); c.stroke(); path(up ? [[W / 2 + s * W * .4, H * .17], [W / 2 + s * W * .44, 0]] : [[W / 2 + s * W * .37, H * .83], [W / 2 + s * W * .42, H]], 0); c.stroke(); }
+    c.restore();
+    path(pts.slice(2), 0); q = c.createLinearGradient(0, 0, W, 0); q.addColorStop(0, 'rgba(255,255,255,.04)'); q.addColorStop(.5, 'rgba(225,235,255,.55)'); q.addColorStop(1, 'rgba(255,255,255,.04)'); c.strokeStyle = q; c.lineWidth = 1.6 * m; c.stroke();
+  }
+  return o;
+}
+function guard(c, W, H, m, f, t, B, dim) {
+  const big = !!B, hush = c.globalAlpha, key = W + 'x' + H; let sh = shell;
+  if (big) { if (shellKey !== key) { shell = plate(W, H); shellKey = key; } sh = shell; } else sh = guard.mini = guard.mini || plate(W, H);
+  const want = LIT[m] || HUE; HUE.now = HUE.now || [...HUE]; const col = big ? HUE.now : want; if (big) for (let i = 0; i < 3; i++) col[i] += (want[i] - col[i]) * .14;
+  const rgb = a => `rgba(${col.map(Math.round)},${a})`, z = Math.min(W / 851, H / 393), cx = W / 2 + f.gx * W * .012, cy = H * .5 + (f.gy || 0) * H * .012;
+  c.drawImage(sh, 0, 0);
+  // 유리에 번지는 은은한 빛
+  c.save(); c.globalCompositeOperation = 'lighter';
+  let q = c.createRadialGradient(cx, cy, 0, cx, cy, W * .5); const glow = f.talk ? .16 + f.mouth * .2 : .15 + .03 * Math.sin(t / 1100); q.addColorStop(0, rgb(glow)); q.addColorStop(.55, rgb(glow * .3)); q.addColorStop(1, rgb(0)); c.fillStyle = q; c.fillRect(0, 0, W, H);
+  // 얇은 빛 막대들이 눈과 목소리를 만들어요
+  const sad = m === 'sad' || m === 'cry', joy = ['happy', 'laugh', 'love', 'proud', 'shy', 'wink'].includes(m), beat = m === 'laugh' ? Math.abs(Math.sin(t / 110)) * .12 : 0, half = (NB - 1) / 2, bars = [];
+  for (let i = 0; i < NB; i++) {
+    const x = (i - half) / half, a = Math.abs(x), d = (a - .5) / .27, e = Math.max(0, 1 - d * d), E = Math.sqrt(e);
+    let h, y = 0;
+    if (f.talk) h = .05 + f.mouth * (1 - a * a * .8) * (.45 + .55 * Math.abs(Math.sin(t / 130 + i * .55) * Math.sin(t / 83 - i * .31))) * 1.15;
+    else if (joy) { h = E * .26; y = e ? .16 - e * .42 - beat : 0; if (m === 'wink' && x > 0) { h = e ? .07 : 0; y = 0; } }
+    else if (sad) { h = E * .5; y = e ? (a - .5) * .75 : 0; }
+    else if (m === 'angry') { h = E * .5; y = e ? -(a - .5) * .95 : 0; }
+    else if (m === 'surprised' || m === 'excited') h = E * (1.08 + .05 * Math.sin(t / 120));
+    else if (m === 'think') h = .8 * Math.max(0, 1 - Math.abs(x - Math.sin(t / 420) * .85) * 4);
+    else if (m === 'sleepy') { h = E * .09 * (1.4 + Math.sin(t / 1100)); y = e ? .1 : 0; }
+    else if (m === 'dizzy') { h = E * .4; y = e ? Math.sin(t / 220 + i * .5) * .22 : 0; }
+    else h = E * (m === 'curious' && x < 0 ? .42 : .68);
+    if (!f.talk) h *= f.open;
+    if (big) h = B[i] += (h - B[i]) * .42;
+    const px = cx + x * W * .36, ph = Math.max(H * .008, h * H * .4), on = Math.min(1, h * 9);
+    bars.push([px, cy + y * H * .4, ph, on]);
+  }
+  const w = W * .0088;
+  for (const [k, al] of [[5, .06], [2.6, .13]]) for (const [px, py, ph, on] of bars) if (on > .15) { c.fillStyle = rgb(al * on); c.beginPath(); c.roundRect(px - w * k / 2, py - ph / 2 - w * k * .4, w * k, ph + w * k * .8, w * k / 2); c.fill(); }
+  for (const [px, py, ph, on] of bars) { c.fillStyle = rgb(.2 + .8 * on); c.beginPath(); c.roundRect(px - w / 2, py - ph / 2, w, ph, w / 2); c.fill(); if (on > .6) { c.fillStyle = `rgba(255,240,225,${.5 * on})`; c.beginPath(); c.roundRect(px - w * .22, py - ph / 2 + w * .5, w * .44, Math.max(0, ph - w), w * .22); c.fill(); } }
+  // 테두리 안쪽에 비친 빛
+  for (const [Y, s] of [[.23, 1], [.9, -1]]) { q = c.createLinearGradient(W * .4, 0, W * .6, 0); q.addColorStop(0, rgb(0)); q.addColorStop(.5, rgb(.95)); q.addColorStop(1, rgb(0)); c.fillStyle = q; c.fillRect(W * .43, H * Y - z * 1.2, W * .14, z * 2.4); }
+  // 유리 반사
+  q = c.createLinearGradient(W * .1, 0, W * .5, H); q.addColorStop(0, 'rgba(190,215,255,.09)'); q.addColorStop(.42, 'rgba(190,215,255,.025)'); q.addColorStop(.43, 'rgba(190,215,255,0)'); c.fillStyle = q;
+  c.beginPath(); c.moveTo(W * .1, H * .185); c.lineTo(W * .37, H * .185); c.lineTo(W * .22, H * .8); c.lineTo(W * .13, H * .8); c.lineTo(0, H * .64); c.lineTo(0, H * .31); c.fill();
+  c.restore(); c.globalAlpha = hush;
+}
 // ---------- 기본 눈의 감정 표현 16가지: 평온한 눈 모양은 그대로 두고 높이, 기울기, 눈꺼풀, 움직임만 바꿔요 ----------
 // h 높이, w 너비, tilt 기울기(안쪽이 +), top 위 눈꺼풀, slope 눈꺼풀 기울기(바깥이 처지면 +), low 아래 눈꺼풀, x y 위치
 const POSE = {
@@ -752,6 +851,7 @@ function heart(c, x, y, q) { c.beginPath(); c.moveTo(x, y + q); c.bezierCurveTo(
 // ---------- 얼굴 그리기: 느린 폰을 위해 작은 화면에 초당 30번만 ----------
 const cv = $('cv'), g = cv.getContext('2d', { alpha: false });
 const F = { w: 1, h: 1, open: 1, sq: 1, gx: 0, gy: 0, tx: 0, ty: 0, arc: 0, sad: 0, mouth: 0, love: 0, dim: 0, want: 'calm', now: 'calm', pose: { h: 1, w: 1, tilt: 0, top: 0, slope: 0, low: 0, x: 0, y: 0 } };
+const REST = 5 * 60000;
 let blinkAt = 0, lookAt = 0, last = 0;
 function size() { const r = Math.min(1, 960 / innerWidth); cv.width = Math.round(innerWidth * r); cv.height = Math.round(innerHeight * r); }
 addEventListener('resize', size);
@@ -762,7 +862,7 @@ function draw(t) {
   const k = Math.min(1, (t - last) / 110); last = t;
   const now = Date.now(), W = cv.width, H = cv.height;
   if (now > S.moodUntil && S.talk !== 'speaking') S.mood = 'calm';   // 말하는 동안에는 표정을 유지해요
-  const hr = new Date().getHours(), sleepy = S.talk === 'idle' && S.mood === 'calm' && !S.alarmOn && (hr >= 23 || hr < 6);
+  const hr = new Date().getHours(), sleepy = S.talk === 'idle' && S.mood === 'calm' && !S.alarmOn && (hr >= 23 || hr < 6) && now - S.used > REST;
   if (t > lookAt) {
     lookAt = t + 3000 + Math.random() * 4000;
     const idle = S.talk === 'idle' && !S.alarmOn;
@@ -777,12 +877,12 @@ function draw(t) {
   F.now = F.want = mood;
   const goal = { ...G, ...POSE[mood] }; for (const n in G) F.pose[n] += (goal[n] - F.pose[n]) * Math.min(1, k * .8);
   const to = (n, v, q = k) => F[n] += (v - F[n]) * q, m = PLAIN[S.alarmOn ? 'surprised' : S.mood] || (S.alarmOn ? 'surprised' : S.mood);
-  to('open', blink ? .06 : sleepy && S.eyes !== 6 ? .1 : 1, blink ? .8 : k); to('w', m === 'surprised' ? 1.2 : 1); to('h', m === 'surprised' ? 1.15 : 1);
+  to('open', blink ? .06 : sleepy && S.eyes < 6 ? .1 : 1, blink ? .8 : k); to('w', m === 'surprised' ? 1.2 : 1); to('h', m === 'surprised' ? 1.15 : 1);
   to('arc', m === 'happy' ? 1 : 0); to('sad', m === 'sad' ? 1 : 0); to('love', m === 'love' ? 1 : 0);
   to('gx', F.tx); to('gy', F.ty); to('mouth', lv, .5);
-  // 화면 자국을 줄이려고 10분 동안 쓰지 않으면 어둡게 하고, 얼굴 자리를 천천히 옮겨요
+  // 화면 자국을 줄이려고 5분 동안 쓰지 않으면 어둡게 하고, 얼굴 자리를 천천히 옮겨요
   if (S.talk !== 'idle' || S.alarmOn || S.mood !== 'calm') S.used = now;
-  const dim = now - S.used > 600000 || sleepy;
+  const dim = now - S.used > REST;
   to('dim', dim ? 1 : 0);
   g.globalAlpha = 1; g.fillStyle = F.dim > .5 ? '#000' : '#0b1116'; g.fillRect(0, 0, W, H);
   g.globalAlpha = 1 - F.dim * .75;
@@ -791,8 +891,9 @@ function draw(t) {
   const cx = W * .5 + driftX, u = Math.min(W / 16, H / 8), cy = H * .43 + driftY + F.gy * u * .5, col = m === 'love' && S.eyes !== 6 ? '#ff7fa5' : '#f28c5e';
   g.fillStyle = col;
   const f = { open: F.open, happy: F.arc, sad: F.sad, wow: Math.max(0, Math.min(1, (F.w - 1) / .2)), gx: F.gx, gy: F.gy, bg: F.dim > .5 ? '#000' : '#0b1116', dim };
-  const pal = S.eyes === 5;
+  const pal = S.eyes === 5, hero = S.eyes === 7;
   if (pal) buddy(g, cx, cy + u * .98, u, { ...f, love: F.love > .5, talk: S.talk === 'speaking', mouth: F.mouth, sleep: sleepy }, t);
+  else if (hero) guard(g, W, H, F.now, { ...f, talk: S.talk === 'speaking', mouth: F.mouth }, t, BARS);
   else if (S.eyes === 6) feel(g, cx, cy, u, F.now, F.open, F.gx, F.gy, t, F.pose);
   else for (const s of [-1, 1]) {
     const x = cx + s * u * 3 + F.gx * u * .5;
@@ -801,7 +902,8 @@ function draw(t) {
   g.fillStyle = col;
   const my = cy + u * (pal ? 3.75 : 2.35);
   if (pal) g.fillStyle = '#ded4ff';
-  if (S.talk === 'speaking') { if (!pal) { const h = u * (.18 + F.mouth * 1.3); g.beginPath(); g.roundRect(cx - u * .9, my - h / 2, u * 1.8, h, Math.min(h / 2, u * .5)); g.fill(); } }
+  if (S.talk === 'speaking') { if (!pal && !hero) { const h = u * (.18 + F.mouth * 1.3); g.beginPath(); g.roundRect(cx - u * .9, my - h / 2, u * 1.8, h, Math.min(h / 2, u * .5)); g.fill(); } }
+  else if (hero) { if (S.talk === 'listening') { const k = (Math.sin(t / 260) + 1) / 2; g.fillStyle = `rgba(255,150,90,${.35 + .65 * k})`; g.beginPath(); g.roundRect(W / 2 - W * (.03 + .05 * k), H * .945, W * (.06 + .1 * k), H * .012, 9); g.fill(); } }
   else if (S.talk === 'listening') for (let i = 0; i < 3; i++) { g.beginPath(); g.arc(cx + (i - 1) * u * .8, my, u * ((t / 300 | 0) % 3 === i ? .26 : .14), 0, 7); g.fill(); }
   else if (S.talk === 'connecting') { g.beginPath(); g.roundRect(cx - u * 1.2 + (Math.sin(t / 300) + 1) * u * .8, my, u * .8, u * .14, u * .07); g.fill(); }
 }
@@ -815,7 +917,7 @@ $('start').onclick = async () => {
   store.set('clap', $('clap').checked ? '1' : '0'); store.set('wake', $('wake').checked ? '1' : '0'); store.set('near', $('near').checked ? '1' : '0');
   micOnChunk = null; speaker(); speechSynthesis.getVoices();
   $('setup').style.display = 'none'; $('face').style.display = 'block';
-  S.on = true; S.quiet = Date.now() + 2000; S.greetAfter = Date.now() + 5000; size(); requestAnimationFrame(draw);
+  S.on = true; S.used = Date.now(); S.quiet = Date.now() + 2000; S.greetAfter = Date.now() + 5000; size(); requestAnimationFrame(draw);
   try { await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); } catch {}
   size(); awake(); setMood('happy', 2500); beep(1500, 90); beep(2000, 120, .12);
   const named = $('wake').checked && wake.T.length;
@@ -913,7 +1015,7 @@ function preview() {
   if (S.on || document.hidden) return;
   const now = performance.now(), step = Math.floor(now / 1500) % 4, calm = { open: now % 2900 < 130 ? .05 : 1, happy: 0, sad: 0, wow: 0, gx: Math.sin(now / 900) * .7, gy: 0, bg: '#0b1116' };
   const f = Object.assign(calm, [{}, { happy: 1 }, { wow: 1, open: 1 }, { sad: 1, open: 1 }][step]);
-  [...$('eyes').querySelectorAll('canvas')].forEach((c, at) => { const i = ORDER[at], x = c.getContext('2d'); x.fillStyle = '#0b1116'; x.fillRect(0, 0, 300, 150); if (i === 6) feel(x, 150, 78, 17, Object.keys(MOODS)[Math.floor(now / 1300) % 16], 1, 0, 0, now); else if (i === 5) buddy(x, 146, 90, 16, { ...f, mouth: 0 }, now); else for (const s of [-1, 1]) eye(x, i, 150 + s * 70, 76, s, 24, f, now); });
+  [...$('eyes').querySelectorAll('canvas')].forEach((c, at) => { const i = ORDER[at], x = c.getContext('2d'); x.fillStyle = '#0b1116'; x.fillRect(0, 0, 300, 150); if (i === 6) feel(x, 150, 78, 17, Object.keys(MOODS)[Math.floor(now / 1300) % 16], 1, 0, 0, now); else if (i === 7) guard(x, 300, 150, Object.keys(MOODS)[Math.floor(now / 1300) % 16], { gx: 0, open: 1 }, now); else if (i === 5) buddy(x, 146, 90, 16, { ...f, mouth: 0 }, now); else for (const s of [-1, 1]) eye(x, i, 150 + s * 70, 76, s, 24, f, now); });
 }
 preview(); setInterval(preview, 90);
 
@@ -981,6 +1083,8 @@ $('teach').onclick = async () => {
 
 
 $('near').checked = store.get('near') === '1';
+function bargeNote() { const v = store.get('bargeLast'); $('bargeNote').textContent = !v ? '' : v === 'ok' ? ' (지난 대화: 마이크 정상)' : ' (지난 대화: 마이크가 안 열림)'; }
+bargeNote();
 $('barge').checked = store.get('barge') !== '0'; $('barge').onchange = () => store.set('barge', $('barge').checked ? '1' : '0');
 </script>
 </body>
