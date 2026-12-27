@@ -215,23 +215,27 @@ let session = null;
 class Told extends Error {}                      // 사용자에게 그대로 보여 줄 오류
 const Ears = window.SpeechRecognition || window.webkitSpeechRecognition;
 
-async function askClaude(key, history, stop) {   // 도구를 쓰면 결과를 돌려주고 말할 글을 받아요
-  let words = '';
+async function askClaude(key, system, history, stop) {   // 도구를 쓰면 결과를 돌려주고 말할 글을 받아요
+  let words = '', cleaned = false;
   for (let turn = 0; turn < 4; turn++) {
-    const now = new Date().toLocaleString('ko-KR', { dateStyle: 'full', timeStyle: 'short' });
     const late = setTimeout(() => stop.abort(), 30000);
     let res, d;
     try {
       res = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST', signal: stop.signal,
         headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-        body: JSON.stringify({ model: MODEL, max_tokens: 1024, system: PERSONA + ' 지금은 ' + now + '이야.', tools: TOOLS, messages: history })
+        body: JSON.stringify({ model: MODEL, max_tokens: 1024, thinking: { type: 'disabled' }, output_config: { effort: 'low' }, system, tools: TOOLS, messages: history })
       });
       d = await res.json();
     } catch (e) { throw stop.ended ? e : new Told('Claude에 연결하지 못했어요. 와이파이를 확인하세요.'); }
     finally { clearTimeout(late); }
     if (!res.ok) {
       const m = String(d?.error?.message || '');
+      if (res.status === 400 && !cleaned && /signature|thinking/i.test(m)) {    // 예전 생각 블록이 섞였으면 빼고 한 번 더
+        cleaned = true;
+        for (const h of history) if (h.role === 'assistant' && Array.isArray(h.content)) h.content = h.content.filter(c => !/thinking/.test(c.type));
+        turn--; continue;
+      }
       throw new Told(res.status === 401 ? 'API 키가 맞지 않아요. 설정에서 다시 넣어 주세요.'
         : /credit|billing/i.test(m) ? 'Claude API 잔액이 없어요. 콘솔에서 충전해 주세요.'
         : res.status === 429 ? '너무 자주 물어봤어요. 잠시 뒤에 다시 해 주세요.'
@@ -299,10 +303,12 @@ async function startTalk(hello = '친구가 방금 너를 불렀어. 짧게 인�
   try {
     if (!Ears) throw new Told('이 브라우저는 음성 인식이 안 돼요. 크롬으로 여세요.');
     closeMic();                                  // 음성 인식과 박수 듣기는 마이크를 함께 쓸 수 없어요
+    // 대화가 끝날 때까지 같은 내용을 보내야 해서 시각은 시작할 때 한 번만 넣어요
+    const system = PERSONA + ' 이 대화를 시작한 때는 ' + new Date().toLocaleString('ko-KR', { dateStyle: 'full', timeStyle: 'short' }) + '이야.';
     const history = [{ role: 'user', content: '(상황: ' + hello + ')' }];
     while (!stop.ended) {
       S.talk = 'connecting';
-      const words = await askClaude(key, history, stop);
+      const words = await askClaude(key, system, history, stop);
       await speak(words, stop);
       if (stop.ended) break;
       const heard = await listen(stop);
