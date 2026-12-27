@@ -51,9 +51,9 @@ label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);
   <div id="result" role="status"></div>
 
   <h2>2. AI 키</h2>
-  <label for="key" class="hint">구글 Gemini API 키</label>
+  <label for="key" class="hint">Claude API 키</label>
   <input id="key" type="password" autocomplete="off" spellcheck="false">
-  <div class="hint">키는 이 폰에만 저장돼요. 대화 중에는 마이크 소리가 구글로 전송되니 개인정보는 말하지 마세요. 사용량에 따라 요금이 나올 수 있어요.</div>
+  <div class="hint">키는 이 폰에만 저장돼요. 말소리는 크롬의 음성 인식(구글)이 글로 바꾸고, 그 글이 Claude(Anthropic)로 전송돼요. 개인정보는 말하지 마세요. 사용한 만큼 요금이 나와요.</div>
 
   <h2>3. 로봇 팔</h2>
   <div class="row">
@@ -82,22 +82,22 @@ label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const MODEL = 'models/gemini-3.8-live';
-const VOICE = 'Puck';
+const MODEL = 'claude-haiku-5-5';
 const PERSONA = '너는 책상 옆에 사는 작은 로봇이야. 항상 한국어로, 친한 친구처럼 짧게 한두 문장으로 말해. ' +
-  '몸을 움직이거나 표정을 바꾸고 싶으면 도구를 써. 알람 부탁을 받으면 set_alarm을 써. 모르는 것은 모른다고 말해.';
+  '몸을 움직이거나 표정을 바꾸고 싶으면 도구를 써. 알람 부탁을 받으면 set_alarm을 써. 모르는 것은 모른다고 말해. ' +
+  '네 대답은 소리로 읽히니까 이모지, 기호, 목록, 영어 약어는 쓰지 마. 친구 말은 음성 인식으로 적혀서 조금 틀릴 수 있어.';
 const store = {
   get(k) { try { return localStorage.getItem('robot.' + k) || ''; } catch { return ''; } },
   set(k, v) { try { localStorage.setItem('robot.' + k, v); } catch {} }
 };
 const wait = ms => new Promise(r => setTimeout(r, ms));
-const S = { on: false, talk: 'idle', mood: 'calm', moodUntil: 0, level: 0, alarmOn: false, alarmAt: 0, alarmDone: '', quiet: 0, lastArm: 0, greetAfter: 0, used: Date.now() };
+const S = { on: false, talk: 'idle', mood: 'calm', moodUntil: 0, level: 0, alarmOn: false, alarmAt: 0, alarmDone: '', quiet: 0, lastArm: 0, greetAfter: 0, used: Date.now(), voice: false };
 const setMood = (m, ms = 6000) => { S.mood = m; S.moodUntil = Date.now() + ms; };
 let sayTimer = 0;
 function say(t, ms = 5000) { $('say').textContent = t; clearTimeout(sayTimer); if (t && ms) sayTimer = setTimeout(() => $('say').textContent = '', ms); }
 
 // ---------- 소리 ----------
-let out, outAt = 0, playing = new Set();
+let out;
 function speaker() {
   if (!out) out = new AudioContext({ sampleRate: 24000 });
   if (out.state === 'suspended') out.resume();
@@ -111,20 +111,7 @@ function beep(f, ms, at = 0, vol = .25) {
   o.start(t); o.stop(t + ms / 1000);
   S.quiet = Math.max(S.quiet, Date.now() + at * 1000 + ms + 500);
 }
-function playPcm(b64) {
-  const c = speaker(), raw = atob(b64), n = raw.length >> 1, buf = c.createBuffer(1, Math.max(1, n), 24000), d = buf.getChannelData(0);
-  let peak = 0;
-  for (let i = 0; i < n; i++) {
-    let v = raw.charCodeAt(i * 2) | raw.charCodeAt(i * 2 + 1) << 8;
-    if (v > 32767) v -= 65536;
-    d[i] = v / 32768; peak = Math.max(peak, Math.abs(d[i]));
-  }
-  const s = c.createBufferSource(); s.buffer = buf; s.connect(c.destination);
-  outAt = Math.max(outAt, c.currentTime + .05);
-  s.start(outAt); s.peak = peak; s.from = outAt; outAt += buf.duration; s.to = outAt;
-  playing.add(s); s.onended = () => playing.delete(s);
-}
-function hush() { for (const s of playing) { try { s.stop(); } catch {} } playing.clear(); outAt = 0; }
+function hush() { speechSynthesis.cancel(); }
 
 let mic, micOnChunk = null;
 async function openMic() {
@@ -194,12 +181,12 @@ $('armOff').onclick = () => {
   else { armSend('off'); $('armOff').textContent = '팔 깨우기'; }
 };
 
-// ---------- AI와 대화 ----------
+// ---------- Claude와 대화: 듣기(음성 인식) -> Claude -> 말하기(폰의 음성) ----------
 const TOOLS = [
   ['move_body', '로봇의 몸과 고개를 움직인다', 'action', ['hi', 'dance', 'nod', 'shake', 'up', 'down', 'left', 'right', 'home']],
   ['set_mood', '로봇의 표정을 바꾼다', 'mood', ['happy', 'surprised', 'sad', 'love', 'calm']],
   ['set_alarm', '알람을 맞추거나 끈다. 24시간제 HH:MM, 끄려면 off', 'time', null]
-].map(([name, description, arg, list]) => ({ name, description, parameters: { type: 'OBJECT', required: [arg], properties: { [arg]: list ? { type: 'STRING', enum: list } : { type: 'STRING' } } } }));
+].map(([name, description, arg, list]) => ({ name, description, input_schema: { type: 'object', required: [arg], properties: { [arg]: list ? { type: 'string', enum: list } : { type: 'string' } } } }));
 function runTool(name, a = {}) {
   if (name === 'move_body') {
     const m = { up: 'look 0 14', down: 'look 0 -14', left: 'look 35 0', right: 'look -35 0' }[a.action] || (['hi', 'dance', 'nod', 'shake', 'home'].includes(a.action) ? a.action : '');
@@ -220,59 +207,82 @@ function runTool(name, a = {}) {
   }
   return '없는 도구';
 }
-let flat = store.get('flat') === '1', session = null;
-function b64(pcm) { const u = new Uint8Array(pcm.buffer); let s = ''; for (let i = 0; i < u.length; i += 4096) s += String.fromCharCode.apply(null, u.subarray(i, i + 4096)); return btoa(s); }
 
-function converse(key, hello, useFlat) {
+let session = null;
+class Told extends Error {}                      // 사용자에게 그대로 보여 줄 오류
+const Ears = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+async function askClaude(key, history, stop) {   // 도구를 쓰면 결과를 돌려주고 말할 글을 받아요
+  let words = '';
+  for (let turn = 0; turn < 4; turn++) {
+    const now = new Date().toLocaleString('ko-KR', { dateStyle: 'full', timeStyle: 'short' });
+    const late = setTimeout(() => stop.abort(), 30000);
+    let res, d;
+    try {
+      res = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST', signal: stop.signal,
+        headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+        body: JSON.stringify({ model: MODEL, max_tokens: 1024, system: PERSONA + ' 지금은 ' + now + '이야.', tools: TOOLS, messages: history })
+      });
+      d = await res.json();
+    } catch (e) { throw stop.ended ? e : new Told('Claude에 연결하지 못했어요. 와이파이를 확인하세요.'); }
+    finally { clearTimeout(late); }
+    if (!res.ok) {
+      const m = String(d?.error?.message || '');
+      throw new Told(res.status === 401 ? 'API 키가 맞지 않아요. 설정에서 다시 넣어 주세요.'
+        : /credit|billing/i.test(m) ? 'Claude API 잔액이 없어요. 콘솔에서 충전해 주세요.'
+        : res.status === 429 ? '너무 자주 물어봤어요. 잠시 뒤에 다시 해 주세요.'
+        : res.status >= 500 ? 'Claude가 지금 바빠요. 잠시 뒤에 다시 해 주세요.' : 'Claude 오류: ' + m.slice(0, 120));
+    }
+    if (!d.content?.length) break;
+    history.push({ role: 'assistant', content: d.content });
+    words += d.content.filter(c => c.type === 'text').map(c => c.text).join(' ') + ' ';
+    const calls = d.content.filter(c => c.type === 'tool_use');
+    if (!calls.length) break;
+    history.push({ role: 'user', content: calls.map(c => ({ type: 'tool_result', tool_use_id: c.id, content: runTool(c.name, c.input) })) });
+  }
+  return words.trim();
+}
+
+function speak(text, stop) {
   return new Promise(done => {
-    const ws = new WebSocket('wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=' + encodeURIComponent(key));
-    let ready = false, turnDone = true, heard = Date.now(), why = '', closed = false, chain = Promise.resolve();
-    const send = o => ws.readyState === 1 && ws.send(JSON.stringify(o));
-    const end = () => {
-      if (closed) return; closed = true;
-      clearInterval(tick); clearTimeout(limit); micOnChunk = null; session = null; hush();
-      try { ws.close(); } catch {}
-      done({ ready, why });
-    };
-    session = { end };
-    const limit = setTimeout(() => { if (!ready) { why = why || '응답이 없어요'; end(); } }, 12000);
-    const tick = setInterval(() => {
-      if (!ready) return;
-      const speaking = playing.size > 0 || !turnDone;
-      if (speaking) { S.talk = 'speaking'; heard = Date.now(); }
-      else if (S.talk === 'speaking') { S.talk = 'listening'; S.quiet = Date.now() + 400; }
-      if (S.talk === 'listening' && Date.now() - heard > 15000) end();
-    }, 100);
-    ws.onopen = () => {
-      const audio = { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } } };
-      const now = new Date().toLocaleString('ko-KR', { dateStyle: 'full', timeStyle: 'short' });
-      send({ setup: { model: MODEL, ...(useFlat ? audio : { generationConfig: audio }), systemInstruction: { parts: [{ text: PERSONA + ' 지금은 ' + now + '이야.' }] }, inputAudioTranscription: {}, tools: [{ functionDeclarations: TOOLS }] } });
-    };
-    ws.onmessage = e => { chain = chain.then(async () => {
-      let d; try { d = JSON.parse(typeof e.data === 'string' ? e.data : await e.data.text()); } catch { return; }
-      if (closed) return;
-      if (d.setupComplete) {
-        ready = true; heard = Date.now(); S.talk = 'listening'; say('');
-        micOnChunk = (pcm, peak) => {
-          // 로봇이 말하는 동안에는 자기 목소리를 듣지 않게 빈 소리를 보내요
-          const mute = S.talk === 'speaking' || Date.now() < S.quiet;
-          send({ realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: b64(mute ? new Int16Array(pcm.length) : pcm) } } });
-        };
-        send({ realtimeInput: { text: hello } });
-      }
-      const c = d.serverContent;
-      if (c) {
-        if (c.interrupted) { hush(); turnDone = true; }
-        for (const p of c.modelTurn?.parts || []) if (p.inlineData?.data) { turnDone = false; S.talk = 'speaking'; playPcm(p.inlineData.data); }
-        if (c.inputTranscription) heard = Date.now();
-        if (c.turnComplete) turnDone = true;
-      }
-      if (d.toolCall) send({ toolResponse: { functionResponses: (d.toolCall.functionCalls || []).map(f => ({ id: f.id, name: f.name, response: { result: runTool(f.name, f.args) } })) } });
-      if (d.goAway) end();
-    }); };
-    ws.onclose = e => { why = why || e.reason || (ready ? '' : '연결이 거절됐어요'); chain.then(end); };
+    const clean = text.replace(/[*_#`~>]|\p{Extended_Pictographic}/gu, '').trim();
+    if (!clean || stop.ended) return done();
+    S.talk = 'speaking'; say(clean, 0);
+    const u = new SpeechSynthesisUtterance(clean);
+    u.lang = 'ko-KR'; u.rate = 1.05; u.pitch = 1.25;
+    const v = speechSynthesis.getVoices().find(x => x.lang.replace('_', '-').startsWith('ko'));
+    if (v) u.voice = v;
+    const end = () => { clearTimeout(guard); S.voice = false; say(''); done(); };
+    const guard = setTimeout(() => { speechSynthesis.cancel(); end(); }, 5000 + clean.length * 350);  // 끝 신호가 안 오는 폰을 위해
+    u.onstart = () => S.voice = true; u.onend = end; u.onerror = end;
+    stop.onEnd = () => { speechSynthesis.cancel(); end(); };
+    speechSynthesis.speak(u);
   });
 }
+
+function listen(stop) {                          // 말한 글을 돌려줘요. 15초 동안 조용하면 빈 글
+  return new Promise((done, fail) => {
+    if (stop.ended) return done('');
+    const until = Date.now() + 15000;
+    let r, text = '', over = false;
+    const finish = v => { if (!over) { over = true; try { r.abort(); } catch {} done(v); } };
+    stop.onEnd = () => finish('');
+    const go = () => {
+      r = new Ears(); r.lang = 'ko-KR'; r.interimResults = true; r.maxAlternatives = 1;
+      r.onresult = e => { text = [...e.results].map(x => x[0].transcript).join(' ').trim(); say(text, 0); };
+      r.onerror = e => {
+        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { over = true; fail(new Told('마이크를 허용해야 대화할 수 있어요.')); }
+        else if (e.error === 'network') { over = true; fail(new Told('음성 인식에 연결하지 못했어요. 와이파이를 확인하세요.')); }
+        else if (e.error === 'audio-capture') { over = true; fail(new Told('마이크를 쓸 수 없어요.')); }
+      };
+      r.onend = () => { if (over) return; if (text) finish(text); else if (Date.now() > until) finish(''); else setTimeout(() => over || go(), 250); };
+      try { r.start(); } catch { finish(''); }
+    };
+    S.talk = 'listening'; go();
+  });
+}
+
 async function startTalk(hello = '친구가 방금 너를 불렀어. 짧게 인사해 줘.') {
   if (S.talk !== 'idle') return;
   const key = $('key').value.trim();
@@ -280,20 +290,29 @@ async function startTalk(hello = '친구가 방금 너를 불렀어. 짧게 인�
     setMood('happy', 3000); beep(1200, 90); beep(1600, 120, .12); armSend('hi');
     say('안녕! AI 키를 넣으면 나랑 대화할 수 있어.'); return;
   }
-  S.talk = 'connecting'; say('연결하는 중', 0); beep(1200, 70);
+  const stop = new AbortController(); stop.ended = false;
+  session = { end() { stop.ended = true; stop.abort(); if (stop.onEnd) stop.onEnd(); } };
+  S.talk = 'connecting'; beep(1200, 70);
   try {
-    await openMic();
-    let r = await converse(key, hello, flat);
-    if (!r.ready && S.on && !S.alarmOn && r.why !== 'stop') {    // 구글 문서의 설정 모양이 두 가지라 한 번 더 해 봐요
-      const r2 = await converse(key, hello, !flat);
-      if (r2.ready) { flat = !flat; store.set('flat', flat ? '1' : '0'); r = r2; }
-      else if (r2.why && r2.why !== '연결이 거절됐어요') r = r2;
+    if (!Ears) throw new Told('이 브라우저는 음성 인식이 안 돼요. 크롬으로 여세요.');
+    closeMic();                                  // 음성 인식과 박수 듣기는 마이크를 함께 쓸 수 없어요
+    const history = [{ role: 'user', content: '(상황: ' + hello + ')' }];
+    while (!stop.ended) {
+      S.talk = 'connecting';
+      const words = await askClaude(key, history, stop);
+      await speak(words, stop);
+      if (stop.ended) break;
+      const heard = await listen(stop);
+      if (!heard) break;
+      history.push({ role: 'user', content: heard });
     }
-    if (!r.ready && S.on && !S.alarmOn) { setMood('sad', 4000); beep(500, 160); beep(380, 240, .2); say('연결하지 못했어요. 와이파이와 AI 키를 확인하세요. ' + String(r.why).slice(0, 120), 12000); }
-    else { say(''); beep(900, 80); }
-  } catch (e) { setMood('sad', 4000); say(e.name === 'NotAllowedError' ? '마이크를 허용해야 대화할 수 있어요.' : e.message || '문제가 생겼어요.', 10000); }
-  S.talk = 'idle'; S.quiet = Date.now() + 1200; S.greetAfter = Date.now() + 30000; armSend('home');
-  if (!$('clap').checked) closeMic();
+    say(''); beep(900, 80);
+  } catch (e) {
+    if (stop.ended) say('');
+    else { setMood('sad', 4000); beep(500, 160); beep(380, 240, .2); say(e instanceof Told ? e.message : '문제가 생겼어요. ' + e.message, 12000); }
+  }
+  session = null; S.voice = false; S.talk = 'idle'; S.quiet = Date.now() + 1500; S.greetAfter = Date.now() + 30000; armSend('home');
+  if (S.on && $('clap').checked) openMic().catch(() => {});
 }
 
 // ---------- 알람 ----------
@@ -361,7 +380,7 @@ function draw(t) {
   if (t > blinkAt + 140) blinkAt = t + 2200 + Math.random() * 3500;
   const blink = t > blinkAt && !S.alarmOn;
   let lv = 0;
-  if (S.talk === 'speaking' && out) for (const s of playing) if (out.currentTime >= s.from && out.currentTime < s.to) lv = s.peak * (.55 + .45 * Math.sin(t / 45));
+  if (S.voice) lv = .3 + .35 * Math.abs(Math.sin(t / 95)) + .25 * Math.abs(Math.sin(t / 41));
   const to = (n, v, q = k) => F[n] += (v - F[n]) * q, m = S.alarmOn ? 'surprised' : S.mood;
   to('open', blink ? .06 : sleepy ? .1 : 1, blink ? .8 : k); to('w', m === 'surprised' ? 1.2 : 1); to('h', m === 'surprised' ? 1.15 : 1);
   to('arc', m === 'happy' ? 1 : 0); to('sad', m === 'sad' ? 1 : 0); to('love', m === 'love' ? 1 : 0);
@@ -398,9 +417,9 @@ let lock = null;
 async function awake() { try { lock = await navigator.wakeLock.request('screen'); } catch {} }
 document.addEventListener('visibilitychange', () => { if (S.on && !document.hidden) awake(); });
 $('start').onclick = async () => {
-  store.set('key', $('key').value.trim()); store.set('alarm', $('alarm').value);
+  store.set('claude', $('key').value.trim()); store.set('alarm', $('alarm').value);
   store.set('clap', $('clap').checked ? '1' : '0'); store.set('near', $('near').checked ? '1' : '0');
-  micOnChunk = null; speaker();
+  micOnChunk = null; speaker(); speechSynthesis.getVoices();
   $('setup').style.display = 'none'; $('face').style.display = 'block';
   S.on = true; S.quiet = Date.now() + 2000; S.greetAfter = Date.now() + 5000; size(); requestAnimationFrame(draw);
   try { await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); } catch {}
@@ -449,7 +468,7 @@ $('tTouch').onpointerdown = e => {
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
-$('key').value = store.get('key'); $('alarm').value = store.get('alarm');
+$('key').value = store.get('claude'); $('alarm').value = store.get('alarm');
 if (store.get('clap') === '0') $('clap').checked = false;
 $('near').checked = store.get('near') === '1';
 </script>
