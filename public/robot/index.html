@@ -90,6 +90,7 @@ label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);
   <label class="check"><input type="checkbox" id="wake" checked><span>"클로드" 또는 "클로드야"라고 부르면 대답하기<br><span class="hint">기다리는 동안 소리는 이 폰 안에서만 비교하고, 어디로도 보내지 않아요.</span></span></label>
   <div class="row"><button class="btn" id="teach">내 목소리로 이름 녹음하기</button></div>
   <div class="hint" id="teachState" role="status"></div>
+  <div class="hint" id="wakeLog"></div>
   <div class="meter"><i id="teachBar"></i></div>
   <label for="sens" class="hint">이름을 알아듣는 정도</label>
   <select id="sens" class="btn" style="width:100%"><option value="low">까다롭게 (엉뚱할 때 대답하면)</option><option value="mid" selected>보통</option><option value="high">너그럽게 (잘 못 알아들으면)</option></select>
@@ -471,7 +472,7 @@ function listen(stop) {                          // 말한 글을 돌려줘요. 
 
 // ---------- 이름 알아듣기: 폰 안에서만 비교해요 (녹음한 목소리의 특징과 견주기) ----------
 const KWS = (() => {
-  const QUIET = .35, RATIO = .7;
+  const QUIET = .65, RATIO = .7;
   const N = 512, WIN = 400, HOP = 160, MEL = 24, CEP = 12, DIM = CEP * 2;
   const ham = Float32Array.from({ length: WIN }, (_, i) => .54 - .46 * Math.cos(2 * Math.PI * i / (WIN - 1)));
   const cos = new Float32Array(N / 2), sin = new Float32Array(N / 2), rev = new Uint16Array(N);
@@ -578,10 +579,12 @@ const KWS = (() => {
     if (m - 1 - h.b < 24) return { ...o, why: 'wait' };          // 뒤가 조용한지 조금 더 들어 봐요
     const pow = (a, b) => { let s = 0, n = 0; for (let i = Math.max(0, a); i < Math.min(m, b); i++) { s += f[i].e * f[i].e; n++; } return n ? Math.sqrt(s / n) : 0; };
     const body = pow(h.a, h.b + 1); o.pre = pow(h.a - 34, h.a - 6) / body; o.post = pow(h.b + 7, h.b + 27) / body;
-    if (o.pre > QUIET || o.post > QUIET) return { ...o, why: 'joined' };
+    const talk = (a, b) => f.slice(Math.max(0, a), Math.max(0, b)).filter(k => k.v && k.on && k.e > body * .3).length;
+const joined = o.pre > QUIET || o.post > QUIET || talk(h.a - 34, h.a - 6) >= 3 || talk(h.b + 7, h.b + 27) >= 3;
     o.mid = H[Math.min(H.length - 1, Math.floor((H.length - 1) / 2))].d; o.rev = Math.min(...back(T).map(t => find(t, X.slice(Math.max(0, h.a - 8), h.b + 9), 20).d)); o.ratio = o.d / o.rev;
     if (o.mid > limit * 1.35 || o.ratio > RATIO) return { ...o, why: 'unlike' };
     if (!human(f.slice(Math.max(0, h.a - 6), h.b + 6), 8, 11)) return { ...o, why: 'notvoice' };
+    if (joined) return { ...o, why: 'joined', clip: X.slice(h.a, h.b + 1) };
     return { ...o, ok: true, clip: X.slice(h.a, h.b + 1) };
   }
   const near = (T, X) => Math.min(...T.map(a => match(a, X, 14)));
@@ -589,12 +592,12 @@ const KWS = (() => {
   return { Stream, human, call, near, feat, match, trim, pick, fit, score };
 })();
 
-const wake = { on: false, opening: false, retry: 0, stream: null, T: [], no: [], last: null, fit: 0, limit: 0, blocked: false };
+const wake = { on: false, opening: false, retry: 0, stream: null, T: [], no: [], miss: 0, noted: 0, log: [], last: null, fit: 0, limit: 0, blocked: false };
 function wakeLoad() {
   try {
     const d = JSON.parse(store.get('name') || 'null'); if (!d) return;
     wake.T = d.map(x => x.map(v => Float32Array.from(v, q => q / 100))); wake.fit = KWS.fit(wake.T);
-    try { wake.no = JSON.parse(store.get('nameNo') || '[]').map(x => x.map(v => Float32Array.from(v, q => q / 100))); } catch { wake.no = []; } wake.limit = Math.max(Math.min(KWS.fit(wake.T) * 1.45 + .3, 6.2), Math.min(parseFloat(store.get('nameMax')) || 0, 7));
+    try { wake.no = JSON.parse(store.get('nameNo2') || '[]').map(x => x.map(v => Float32Array.from(v, q => q / 100))); } catch { wake.no = []; } wake.limit = Math.max(Math.min(KWS.fit(wake.T) * 1.45 + .3, 6.2), Math.min(parseFloat(store.get('nameMax')) || 0, 7));
   } catch { wake.T = []; }
 }
 function wakeStop() { wake.on = false; wake.stream = null; }
@@ -616,17 +619,24 @@ function wakeHear(pcm) {
   if (S.talk !== 'idle' || S.alarmOn || Date.now() < S.quiet) { w.f.length = 0; return; }
   const f = w.f.slice(-150);
   if (f.filter(k => k.on).length < 16) return;
-  const c = KWS.call(wake.T, f, Math.min(6.2, wake.limit) * ({ low: .85, high: 1.2 }[$('sens').value] || 1));
-  if (!c.ok) return;
-  // 불렀다고 착각했던 소리와 더 비슷하면 넘어가요
-  if (wake.no.length && KWS.near(wake.no, c.clip) < c.d * 1.05) return;
+  const c = KWS.call(wake.T, f, Math.min(7, wake.limit) * ({ low: .85, high: 1.2 }[$('sens').value] || 1));
+  if (c.why === 'wait' || (c.why === 'far' && !(c.d < wake.limit * 1.5))) return;
+  let ok = c.ok, why = c.why || 'ok'; const now = Date.now();
+  if (ok && wake.no.length && KWS.near(wake.no, c.clip) < c.d * .6) { ok = false; why = 'no'; }     // 불렀다고 착각했던 소리와 훨씬 더 비슷하면 넘어가요
+  // 못 알아들어서 금방 다시 부르면 두 번째에는 대답해요
+  if (!ok && why === 'joined' && c.ratio < .55) {
+    if (now - wake.miss > 900 && now - wake.miss < 5000) { ok = true; why = 'again'; } else if (now - wake.miss >= 5000) wake.miss = now;
+  }
+  if (now - wake.noted > 700 || ok) { wake.noted = now; wake.log.push(`${why} ${c.d.toFixed(1)}/${wake.limit.toFixed(1)}`); if (wake.log.length > 6) wake.log.shift(); store.set('wakeLog', wake.log.join(', ')); }
+  if (!ok) return;
+  wake.miss = 0;
   wake.last = c.clip; w.f.length = 0; setMood('happy', 1500); startTalk({ woke: true });
 }
 // 대답했는데 아무 말이 없으면 잘못 들은 소리로 기억해 둬요. 진짜 이름과 아주 비슷한 소리는 빼요
 function wakeWrong() {
-  const x = wake.last; wake.last = null; if (!x || KWS.near(wake.T, x) < wake.fit * 1.15) return;
+  const x = wake.last; wake.last = null; if (!x || KWS.near(wake.T, x) < Math.max(wake.fit * 1.4, wake.limit * .8)) return;
   wake.no.push(x); if (wake.no.length > 12) wake.no.shift();
-  store.set('nameNo', JSON.stringify(wake.no.map(c => c.map(v => [...v].map(q => Math.round(q * 100))))));
+  store.set('nameNo2', JSON.stringify(wake.no.map(c => c.map(v => [...v].map(q => Math.round(q * 100))))));
 }
 
 async function startTalk({ first = '네, 부르셨어요?', said = '', woke = false } = {}) {
@@ -1023,7 +1033,7 @@ $('start').onclick = async () => {
   if ($('near').checked) try { await openCam(); } catch { msg = '카메라를 쓸 수 없어 다가와도 알지 못해요.'; }
   say(msg);
 };
-$('gear').onclick = e => {
+$('gear').onclick = e => { wakeNote();
   e.stopPropagation();
   S.on = false; S.alarmOn = false; wakeStop(); if (session) session.end(); closeCam(); closeMic(); hush(); armSend('home');
   if (lock) { lock.release().catch(() => {}); lock = null; }
@@ -1167,7 +1177,7 @@ $('teach').onclick = async () => {
       // 유난히 다른 녹음은 빼고 저장해요
       const near = got.map((a, i) => Math.min(...got.filter((_, j) => j !== i).map(b => KWS.match(a, b, b.length)))), mid = [...near].sort((a, b) => a - b)[Math.floor(near.length / 2)];
       const keep = got.filter((_, i) => near[i] <= mid * 1.6 + .5), T = keep.length >= 3 ? keep : got;
-      store.set('name', JSON.stringify(T.map(x => x.map(v => Array.from(v, q => Math.round(q * 100)))))); store.set('nameMax', ''); store.set('nameNo', ''); store.set('mic', String(micMode)); wakeLoad();
+      store.set('name', JSON.stringify(T.map(x => x.map(v => Array.from(v, q => Math.round(q * 100)))))); store.set('nameMax', ''); store.set('nameNo2', ''); store.set('mic', String(micMode)); wakeLoad();
       const k = await take('클로드야', '마지막 확인'), d = k?.clip ? KWS.score(wake.T, KWS.feat(k.clip)) : 99;
       if (d < 7 && d > wake.limit * .92) { store.set('nameMax', String(d * 1.1)); wakeLoad(); }
       m.textContent = d < 7 ? '다 됐어요! 잘 알아들었어요.\n얼굴을 켜고 "클로드야"라고 불러 보세요.' : '녹음은 끝났어요.\n마지막 확인에서는 잘 못 들었으니, 안 되면 "너그럽게"로 바꿔 보세요.';
@@ -1222,8 +1232,9 @@ function memoShow() {
   }
 }
 memoShow();
+function wakeNote() { const v = store.get('wakeLog'); $('wakeLog').textContent = (wake.T.length ? '' : '아직 이름이 녹음되지 않았어요. 위 버튼으로 녹음해 주세요. ') + (v ? '이름 듣기 확인용: ' + v : ''); }
 function bargeNote() { const v = store.get('bargeLast'); $('bargeNote').textContent = !v ? '' : v === 'ok' ? ' (지난 대화: 마이크 정상)' : ' (지난 대화: 마이크가 안 열림)'; }
-bargeNote();
+bargeNote(); wakeNote();
 $('barge').checked = store.get('barge') !== '0'; $('barge').onchange = () => store.set('barge', $('barge').checked ? '1' : '0');
 </script>
 </body>
