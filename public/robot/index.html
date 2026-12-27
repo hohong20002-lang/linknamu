@@ -38,6 +38,8 @@ label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);
 .eyes canvas{display:block;width:100%;aspect-ratio:2/1}
 #result{margin-top:10px;min-height:1.5em}
 #meter{height:10px;border-radius:5px;background:var(--panel);overflow:hidden;margin-top:10px}
+#teachState{white-space:pre-line}#teachState.big{font-size:24px;line-height:1.35;color:var(--text);font-weight:700;min-height:2.7em}
+.meter{height:8px;border-radius:4px;background:var(--panel);overflow:hidden;margin-top:8px}.meter i{display:block;height:100%;background:var(--eye);transform:scaleX(0);transform-origin:left}
 #meter i{display:block;height:100%;width:100%;background:var(--eye);transform:scaleX(0);transform-origin:left}
 </style>
 </head>
@@ -78,6 +80,7 @@ label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);
   <label class="check"><input type="checkbox" id="wake" checked><span>"클로드" 또는 "클로드야"라고 부르면 대답하기<br><span class="hint">기다리는 동안 소리는 이 폰 안에서만 비교하고, 어디로도 보내지 않아요.</span></span></label>
   <div class="row"><button class="btn" id="teach">내 목소리로 이름 녹음하기</button></div>
   <div class="hint" id="teachState" role="status"></div>
+  <div class="meter"><i id="teachBar"></i></div>
   <label for="sens" class="hint">이름을 알아듣는 정도</label>
   <select id="sens" class="btn" style="width:100%"><option value="low">까다롭게 (엉뚱할 때 대답하면)</option><option value="mid" selected>보통</option><option value="high">너그럽게 (잘 못 알아들으면)</option></select>
   <label class="check"><input type="checkbox" id="barge" checked><span>로봇이 말할 때 끼어들기<br><span class="hint">조금 크게 말하거나 화면을 누르면 멈추고 들어요. 아무 말이 없으면 이어서 말해요. 자꾸 혼자 멈추면 끄세요.</span></span></label>
@@ -318,7 +321,7 @@ async function speakAll(text, stop, { from = [], cut = true } = {}) {   // 끊�
     if (ear.playing) {
       // 로봇 목소리보다 확실히 크면 바로 멈춰요
       if (age > 900 && v > Math.max(ear.echo * 1.7, .05)) { if (++ear.loud >= 3) S.barge(); } else { ear.loud = 0; ear.echo = Math.max(ear.echo * .995, v); }
-    } else if (age > 220) { if (v > Math.max(ear.noise * 4, .012)) ear.soft++; else { ear.soft = 0; ear.noise = ear.noise * .8 + v * .2; } }
+    } else if (age > 220) { if (v > Math.max(ear.noise * 4, .007)) ear.soft++; else { ear.soft = 0; ear.noise = ear.noise * .8 + v * .2; } }
   };
   let i = 0;
   for (; i < list.length && !stop.ended && !ear.hit; i++) {
@@ -407,7 +410,7 @@ const KWS = (() => {
       for (; o + WIN <= x.length; o += HOP) {
         const k = cep(x, o);
         this.noise = k.e < this.noise ? this.noise * .9 + k.e * .1 : this.noise * .998 + Math.min(k.e, this.noise * 4) * .002;
-        k.on = k.e > Math.max(.004, this.noise * 3); this.f.push(k);
+        k.on = k.e > Math.max(.0015, this.noise * 2.4); this.f.push(k);
       }
       this.rest = x.slice(o);
       if (this.f.length > this.max) this.f.splice(0, this.f.length - this.max);
@@ -431,20 +434,30 @@ const KWS = (() => {
     let best = I; for (let j = Math.max(0, m - tail); j < m; j++) best = Math.min(best, D[n - 1][j]);
     return best / n;
   }
+  function pick(f) {                               // 정해진 시간 안에서 가장 크게 말한 부분만 골라요. 주변 소리가 있어도 괜찮아요
+    const e = f.map((_, i) => { let s = 0, n = 0; for (let j = Math.max(0, i - 3); j <= Math.min(f.length - 1, i + 3); j++) { s += f[j].e; n++; } return s / n; });
+    const floor = [...e].sort((a, b) => a - b)[Math.floor(e.length * .2)], top = Math.max(...e), at = e.indexOf(top), cut = floor + (top - floor) * .13;
+    if (!(top > .0015) || top < floor * 2) return { why: top < .003 ? 'quiet' : 'noisy' };
+    let a = at, b = at;
+    for (let i = at, gap = 0; i >= 0 && gap < 16; i--) if (e[i] > cut) { a = i; gap = 0; } else gap++;
+    for (let i = at, gap = 0; i < e.length && gap < 16; i++) if (e[i] > cut) { b = i; gap = 0; } else gap++;
+    a = Math.max(0, a - 3, at - 90); b = Math.min(e.length, b + 5, at + 90);
+    return b - a < 28 ? { why: 'short' } : { clip: f.slice(a, b) };
+  }
   function trim(f) { const on = f.map(k => k.on), a = on.indexOf(true), b = on.lastIndexOf(true); return a < 0 ? [] : f.slice(Math.max(0, a - 3), b + 4); }
   function fit(T) {                                // 녹음끼리 얼마나 다른지 보고 기준을 정해요
     const near = T.map((a, i) => Math.min(...T.filter((_, j) => j !== i).map(b => match(a, b, b.length))));
     near.sort((a, b) => a - b); return near[Math.floor(near.length * .75)];
   }
   const score = (T, X) => { const s = T.map(t => match(t, X)).sort((a, b) => a - b); return (s[0] * 2 + (s[1] ?? s[0])) / 3; };
-  return { Stream, feat, match, trim, fit, score };
+  return { Stream, feat, match, trim, pick, fit, score };
 })();
 
 const wake = { on: false, opening: false, retry: 0, stream: null, T: [], limit: 0, blocked: false };
 function wakeLoad() {
   try {
     const d = JSON.parse(store.get('name') || 'null'); if (!d) return;
-    wake.T = d.map(x => x.map(v => Float32Array.from(v, q => q / 100))); wake.limit = KWS.fit(wake.T) * 1.45 + .3;
+    wake.T = d.map(x => x.map(v => Float32Array.from(v, q => q / 100))); wake.limit = Math.max(Math.min(KWS.fit(wake.T) * 1.45 + .3, 6.2), Math.min(parseFloat(store.get('nameMax')) || 0, 7));
   } catch { wake.T = []; }
 }
 function wakeStop() { wake.on = false; wake.stream = null; }
@@ -895,41 +908,45 @@ $('clap').checked = store.get('clap') === '1';
 $('sens').value = store.get('sens') || 'mid';
 $('sens').onchange = () => store.set('sens', $('sens').value);
 wakeLoad();
-const taught = () => $('teachState').textContent = wake.T.length ? '녹음돼 있어요. 잘 못 알아들으면 다시 녹음하세요.' : '처음 한 번, 이름을 여섯 번 말해 주세요. 조용한 곳에서 로봇을 부를 거리만큼 떨어져 말하면 좋아요.';
+const taught = () => $('teachState').textContent = wake.T.length ? '녹음돼 있어요. 잘 못 알아들으면 다시 녹음하세요.' : '처음 한 번, 이름을 일곱 번 말해 주세요. 30초쯤 걸리고 저절로 끝나요. 조용한 곳에서 팔 길이만큼 떨어져 말하면 좋아요.';
 taught();
 let teaching = false;
 $('teach').onclick = async () => {
   if (teaching) { teaching = false; return; }
-  const m = $('teachState'), got = [], words = ['클로드야', '클로드야', '클로드야', '클로드', '클로드', '클로드'];
-  let note = '', miss = 0;
-  teaching = true; $('teach').textContent = '그만하기';
+  const m = $('teachState'), bar = $('teachBar'), got = [], words = ['클로드야', '클로드야', '클로드야', '클로드', '클로드', '클로드'];
+  teaching = true; $('teach').textContent = '그만하기'; m.classList.add('big');
   try {
     await openMic();
     const st = new KWS.Stream(400);
-    micOnChunk = pcm => st.push(pcm);
-    m.textContent = '잠깐 조용히 기다려 주세요.'; await wait(1200);
-    while (teaching && got.length < 6) {
-      m.textContent = `${note}${got.length + 1}/6  "${words[got.length]}"라고 말해 주세요.`; note = '';
-      st.f.length = 0; const until = Date.now() + 12000; let clip = null;
-      while (teaching && Date.now() < until && !clip) {
-        await wait(100);
-        const on = st.f.map(k => k.on), first = on.indexOf(true), end = on.lastIndexOf(true);
-        if (first < 0 || on.length - end < 45) continue;
-        const c = KWS.trim(st.f);
-        if (c.filter(k => k.on).length < 18) st.f.length = 0; else clip = c;
-      }
-      if (!teaching) break;
-      if (!clip) { if (++miss > 2) throw new Error('소리가 들리지 않아요. 마이크를 확인하세요.'); note = '잘 들리지 않았어요. '; continue; }
-      if (clip.length > 170) { note = '조금 길었어요. 이름만 짧게요. '; continue; }
-      const f = KWS.feat(clip), same = got.length % 3 ? got.slice(-(got.length % 3)) : [];
-      if (same.length && Math.min(...same.map(x => KWS.match(x, f, f.length))) > 7) { note = '앞에서 말한 것과 많이 달라요. 한 번 더요. '; continue; }
-      got.push(f); m.textContent = '좋아요!'; await wait(500);
+    micOnChunk = pcm => { st.push(pcm); bar.style.transform = `scaleX(${Math.min(1, rms(pcm) * 12)})`; };
+    // 말하는 시간은 2.5초로 정해져 있어요. 여섯 번이면 끝나고, 잘 안 들린 건 두 번까지만 다시 해요
+    const take = async (word, no) => {
+      m.textContent = `${no}\n준비하세요`; await wait(900);
+      if (!teaching) return null;
+      st.f.length = 0; m.textContent = `${no}\n지금 "${word}"`; await wait(2500);
+      m.textContent = `${no}\n그만`; const k = KWS.pick(st.f); await wait(350);
+      return k;
+    };
+    m.textContent = '곧 시작해요.\n"지금"이 나오면 한 번만 말하세요.'; await wait(2200);
+    let again = 0;
+    for (let i = 0; i < 6 && teaching;) {
+      const k = await take(words[i], `${i + 1}/6`);
+      if (!teaching || !k) break;
+      if (k.clip) { got.push(KWS.feat(k.clip)); i++; continue; }
+      if (++again > 2) { if (got.length >= 4) break; throw new Error(k.why === 'noisy' ? '주변이 시끄러워서 목소리를 구분하지 못했어요. 조용한 곳에서 다시 해 주세요.' : '목소리가 거의 들리지 않았어요. 보호필름이나 케이스가 마이크를 막지 않는지 보고, 가까이에서 다시 해 주세요.'); }
+      m.textContent = k.why === 'noisy' ? '주변이 조금 시끄러워요. 더 크게요.' : k.why === 'short' ? '너무 짧았어요. 끝까지 말해 주세요.' : '잘 안 들렸어요. 더 크게요.'; await wait(1300);
     }
-    if (got.length === 6) {
-      store.set('name', JSON.stringify(got.map(x => x.map(v => Array.from(v, q => Math.round(q * 100)))))); wakeLoad();
-      m.textContent = '다 됐어요! 얼굴을 켜고 "클로드야"라고 불러 보세요.';
+    if (teaching && got.length >= 4) {
+      // 유난히 다른 녹음은 빼고 저장해요
+      const near = got.map((a, i) => Math.min(...got.filter((_, j) => j !== i).map(b => KWS.match(a, b, b.length)))), mid = [...near].sort((a, b) => a - b)[Math.floor(near.length / 2)];
+      const keep = got.filter((_, i) => near[i] <= mid * 1.6 + .5), T = keep.length >= 3 ? keep : got;
+      store.set('name', JSON.stringify(T.map(x => x.map(v => Array.from(v, q => Math.round(q * 100)))))); store.set('nameMax', ''); wakeLoad();
+      const k = await take('클로드야', '마지막 확인'), d = k?.clip ? KWS.score(wake.T, KWS.feat(k.clip)) : 99;
+      if (d < 7 && d > wake.limit * .92) { store.set('nameMax', String(d * 1.1)); wakeLoad(); }
+      m.textContent = d < 7 ? '다 됐어요! 잘 알아들었어요.\n얼굴을 켜고 "클로드야"라고 불러 보세요.' : '녹음은 끝났어요.\n마지막 확인에서는 잘 못 들었으니, 안 되면 "너그럽게"로 바꿔 보세요.';
     } else taught();
   } catch (e) { m.textContent = e.name === 'NotAllowedError' ? '마이크를 허용해 주세요.' : e.message; }
+  m.classList.remove('big'); bar.style.transform = 'scaleX(0)';
   teaching = false; micOnChunk = null; $('teach').textContent = '내 목소리로 이름 녹음하기'; if (!S.on) closeMic();
 };
 
