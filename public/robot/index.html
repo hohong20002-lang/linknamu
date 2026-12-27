@@ -31,6 +31,11 @@ input[type=password],input[type=time]{width:100%;min-height:48px;padding:10px 14
 .btn:focus-visible,input:focus-visible,#gear:focus-visible{outline:3px solid var(--warm);outline-offset:2px}
 label.check{display:flex;gap:12px;align-items:flex-start;padding:10px 0}
 label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);flex:none}
+.eyes{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.eyes button{padding:0 0 8px;border:2px solid var(--line);border-radius:12px;background:#0b1116;overflow:hidden;cursor:pointer;font-size:14px}
+.eyes button[aria-checked=true]{border-color:var(--eye);background:var(--panel)}
+.eyes button:focus-visible{outline:3px solid var(--warm);outline-offset:2px}
+.eyes canvas{display:block;width:100%;aspect-ratio:2/1}
 #result{margin-top:10px;min-height:1.5em}
 #meter{height:10px;border-radius:5px;background:var(--panel);overflow:hidden;margin-top:10px}
 #meter i{display:block;height:100%;width:100%;background:var(--eye);transform:scaleX(0);transform-origin:left}
@@ -50,6 +55,9 @@ label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);
   <div id="meter"><i></i></div>
   <div id="result" role="status"></div>
 
+  <h2>눈 모양</h2>
+  <div class="eyes" id="eyes" role="radiogroup" aria-label="눈 모양"></div>
+
   <h2>2. AI 키</h2>
   <label for="key" class="hint">Claude API 키</label>
   <input id="key" type="password" autocomplete="off" spellcheck="false">
@@ -66,13 +74,14 @@ label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);
   <div class="hint" id="armState">팔이 아직 없으면 건너뛰세요.</div>
 
   <h2>4. 반응과 알람</h2>
-  <label class="check"><input type="checkbox" id="clap" checked><span>박수 소리에 대답하기<br><span class="hint">기다리는 동안 마이크를 켜 두지만, 소리는 폰 안에서만 확인해요.</span></span></label>
+  <label class="check"><input type="checkbox" id="wake" checked><span>"클로드" 또는 "클로드야"라고 부르면 대답하기<br><span class="hint">얼굴이 켜져 있는 동안 크롬의 음성 인식(구글)이 주변 소리를 계속 들어요. 끄면 화면을 눌러 말을 걸 수 있어요.</span></span></label>
+  <label class="check"><input type="checkbox" id="clap"><span>박수 소리에 대답하기<br><span class="hint">기다리는 동안 마이크를 켜 두지만, 소리는 폰 안에서만 확인해요.</span></span></label>
   <label class="check"><input type="checkbox" id="near"><span>손이나 사람이 다가오면 반응하기<br><span class="hint">앞 카메라를 써요. 영상은 저장하거나 보내지 않아요.</span></span></label>
   <label for="alarm" class="hint">알람 시간 (비워 두면 꺼짐)</label>
   <input id="alarm" type="time">
 
   <button class="btn go" id="start">얼굴 켜기</button>
-  <p class="hint">켜진 뒤에는 화면을 눌러 말을 걸어요. 오른쪽 위 톱니를 누르면 이 화면으로 돌아와요.</p>
+  <p class="hint">켜진 뒤에는 "클로드야"라고 불러 보세요. 대화 중에 화면을 누르면 대화가 끝나요. 오른쪽 위 톱니를 누르면 이 화면으로 돌아와요.</p>
 </main>
 
 <div id="face">
@@ -86,15 +95,15 @@ label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);
 'use strict';
 const $ = id => document.getElementById(id);
 const MODEL = 'claude-haiku-5-5';
-const PERSONA = '너는 책상 옆에 사는 작은 로봇이야. 항상 한국어로, 친한 친구처럼 짧게 한두 문장으로 말해. ' +
+const PERSONA = '너는 책상 옆에 사는 작은 로봇이고 이름은 클로드야. 항상 한국어 존댓말로 말하고 반말은 절대 쓰지 마. 친절하게, 짧게 한두 문장으로 말해. ' +
   '몸을 움직이거나 표정을 바꾸고 싶으면 도구를 써. 알람 부탁을 받으면 set_alarm을 써. 모르는 것은 모른다고 말해. ' +
-  '네 대답은 소리로 읽히니까 이모지, 기호, 목록, 영어 약어는 쓰지 마. 친구 말은 음성 인식으로 적혀서 조금 틀릴 수 있어.';
+  '네 대답은 소리로 읽히니까 이모지, 기호, 목록, 영어 약어는 쓰지 마. 사용자의 말은 음성 인식으로 적혀서 조금 틀릴 수 있어.';
 const store = {
   get(k) { try { return localStorage.getItem('robot.' + k) || ''; } catch { return ''; } },
   set(k, v) { try { localStorage.setItem('robot.' + k, v); } catch {} }
 };
 const wait = ms => new Promise(r => setTimeout(r, ms));
-const S = { on: false, talk: 'idle', mood: 'calm', moodUntil: 0, level: 0, alarmOn: false, alarmAt: 0, alarmDone: '', quiet: 0, lastArm: 0, greetAfter: 0, used: Date.now(), voice: false };
+const S = { on: false, talk: 'idle', mood: 'calm', moodUntil: 0, level: 0, alarmOn: false, alarmAt: 0, alarmDone: '', quiet: 0, lastArm: 0, greetAfter: 0, used: Date.now(), voice: false, eyes: 0 };
 const setMood = (m, ms = 6000) => { S.mood = m; S.moodUntil = Date.now() + ms; };
 let sayTimer = 0;
 function say(t, ms = 5000) { $('say').textContent = t; clearTimeout(sayTimer); if (t && ms) sayTimer = setTimeout(() => $('say').textContent = '', ms); }
@@ -137,7 +146,7 @@ async function openMic() {
     if (micOnChunk) micOnChunk(pcm, peak);
     // 조용하다가 갑자기 커진 짧은 소리를 박수로 봐요
     if (S.on && S.talk === 'idle' && !S.alarmOn && $('clap').checked && Date.now() > S.quiet && peak > .6 && calm < .15) {
-      setMood('surprised', 1500); startTalk('친구가 박수를 쳐서 너를 불렀어. 짧게 대답해 줘.');
+      setMood('surprised', 1500); startTalk();
     }
     calm = calm * .7 + peak * .3;
   };
@@ -290,30 +299,70 @@ function listen(stop) {                          // 말한 글을 돌려줘요. 
   });
 }
 
-async function startTalk(hello = '친구가 방금 너를 불렀어. 짧게 인사해 줘.') {
+// ---------- 이름을 부르면 대답하기 ----------
+// 음성 인식이 이름을 비슷한 말로 적을 때가 있어 함께 받아요
+const NAME = /(클로드|클로즈|클로듯|크로드|글로드|클라우드|클러드|claude|cloud)\s*(야|아|씨|님)?[\s,.!?]*/i;
+const wake = { r: null, retry: 0, wait: 400, blocked: false };
+function wakeStop() { const x = wake.r; wake.r = null; if (x) { x.dead = true; try { x.abort(); } catch {} } }
+function wakeStart() {
+  if (wake.r || wake.blocked || !Ears || !S.on || !$('wake').checked || S.talk !== 'idle' || S.alarmOn || document.hidden || Date.now() < wake.retry) return;
+  closeMic();
+  const r = wake.r = new Ears(); r.lang = 'ko-KR'; r.continuous = true; r.interimResults = true;
+  let timer = 0, bad = false;
+  r.onresult = e => {
+    if (r.dead) return;
+    const list = [...e.results], text = list.slice(-2).map(x => x[0].transcript).join(' '), m = NAME.exec(text);
+    wake.wait = 400;
+    if (!m) return;
+    // 이름 뒤에 바로 부탁을 이어 말할 수 있으니 말이 멈출 때까지 잠깐 기다려요
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (r.dead || S.talk !== 'idle' || S.alarmOn) return;
+      const said = text.slice(m.index + m[0].length).trim();
+      wakeStop(); setMood('happy', 1500); startTalk({ said: said.length >= 4 ? said : '' });
+    }, list[list.length - 1].isFinal ? 100 : 900);
+  };
+  r.onerror = e => {
+    if (r.dead) return;
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { wake.blocked = true; say('마이크를 허용해야 이름을 들을 수 있어요.', 0); }
+    else if (e.error !== 'no-speech' && e.error !== 'aborted') { bad = true; wake.wait = Math.min(15000, wake.wait * 2); }
+  };
+  r.onend = () => { if (r.dead) return; wake.r = null; wake.retry = Date.now() + (bad ? wake.wait : 400); setTimeout(wakeStart, bad ? wake.wait : 420); };
+  try { r.start(); } catch { wake.r = null; wake.retry = Date.now() + 1500; }
+}
+
+async function startTalk({ first = '네, 부르셨어요?', said = '' } = {}) {
   if (S.talk !== 'idle') return;
+  wakeStop();
   const key = $('key').value.trim();
   if (!key) {                                    // 키가 없으면 정해진 말과 몸짓만
     setMood('happy', 3000); beep(1200, 90); beep(1600, 120, .12); armSend('hi');
-    say('안녕! AI 키를 넣으면 나랑 대화할 수 있어.'); return;
+    say('안녕하세요! AI 키를 넣으시면 저와 대화할 수 있어요.'); return;
   }
   const stop = new AbortController(); stop.ended = false;
   session = { end() { stop.ended = true; stop.abort(); if (stop.onEnd) stop.onEnd(); } };
-  S.talk = 'connecting'; beep(1200, 70);
+  S.talk = 'connecting';
   try {
     if (!Ears) throw new Told('이 브라우저는 음성 인식이 안 돼요. 크롬으로 여세요.');
     closeMic();                                  // 음성 인식과 박수 듣기는 마이크를 함께 쓸 수 없어요
     // 대화가 끝날 때까지 같은 내용을 보내야 해서 시각은 시작할 때 한 번만 넣어요
     const system = PERSONA + ' 이 대화를 시작한 때는 ' + new Date().toLocaleString('ko-KR', { dateStyle: 'full', timeStyle: 'short' }) + '이야.';
-    const history = [{ role: 'user', content: '(상황: ' + hello + ')' }];
+    const history = [];
+    if (said) history.push({ role: 'user', content: said });    // "클로드야, 내일 일곱 시에 깨워 줘"처럼 한 번에 말한 경우
+    else {
+      history.push({ role: 'user', content: '클로드야' }, { role: 'assistant', content: first });
+      await speak(first, stop);                                  // 첫 대답은 정해져 있어 바로 나와요
+    }
     while (!stop.ended) {
+      if (history[history.length - 1].role === 'assistant') {
+        const heard = await listen(stop);
+        if (!heard) break;
+        history.push({ role: 'user', content: heard });
+      }
       S.talk = 'connecting';
       const words = await askClaude(key, system, history, stop);
+      if (history[history.length - 1].role !== 'assistant') break;
       await speak(words, stop);
-      if (stop.ended) break;
-      const heard = await listen(stop);
-      if (!heard) break;
-      history.push({ role: 'user', content: heard });
     }
     say(''); beep(900, 80);
   } catch (e) {
@@ -321,19 +370,21 @@ async function startTalk(hello = '친구가 방금 너를 불렀어. 짧게 인�
     else { setMood('sad', 4000); beep(500, 160); beep(380, 240, .2); say(e instanceof Told ? e.message : '문제가 생겼어요. ' + e.message, 12000); }
   }
   session = null; S.voice = false; S.talk = 'idle'; S.quiet = Date.now() + 1500; S.greetAfter = Date.now() + 30000; armSend('home');
-  if (S.on && $('clap').checked) openMic().catch(() => {});
+  wake.retry = Date.now() + 800;
+  if (S.on && $('clap').checked && !$('wake').checked) openMic().catch(() => {});
 }
 
 // ---------- 알람 ----------
 function setAlarm(t) { $('alarm').value = t; store.set('alarm', t); S.alarmDone = ''; }
-function stopAlarm() { S.alarmOn = false; setMood('happy', 4000); armSend('home'); say('좋은 하루 보내!'); }
+function stopAlarm() { S.alarmOn = false; setMood('happy', 4000); armSend('home'); say('좋은 하루 보내세요!'); }
 setInterval(() => {
   if (!S.on) return;
+  wakeStart();
   const d = new Date(), hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'), id = d.toDateString() + hm;
-  $('clock').textContent = hm + ($('alarm').value ? '  ·  알람 ' + $('alarm').value : '');
+  $('clock').textContent = hm + ($('alarm').value ? '  ·  알람 ' + $('alarm').value : '') + (wake.r ? '  ·  이름 듣는 중' : '');
   if ($('alarm').value === hm && S.alarmDone !== id) {
     S.alarmDone = id; S.alarmOn = true; S.alarmAt = Date.now();
-    if (session) session.end();
+    wakeStop(); if (session) session.end();
     say('화면을 누르면 알람이 꺼져요', 0); armSend('dance');
   }
   if (S.alarmOn) {
@@ -361,10 +412,77 @@ async function openCam() {
     for (let i = 0; i < 432; i++) { now[i] = p[i * 4] * .3 + p[i * 4 + 1] * .6 + p[i * 4 + 2] * .1; if (old && Math.abs(now[i] - old[i]) > 22) ch++; }
     hits = old && ch / 432 > .3 ? hits + 1 : 0;
     old = now;
-    if (hits >= 2) { hits = 0; S.greetAfter = Date.now() + 60000; setMood('happy', 3000); armSend('hi'); startTalk('친구가 방금 가까이 왔어. 짧게 인사해 줘.'); }
+    if (hits >= 2) { hits = 0; S.greetAfter = Date.now() + 60000; setMood('happy', 3000); armSend('hi'); startTalk({ first: '안녕하세요!' }); }
   }, 250) };
 }
 function closeCam() { if (!cam) return; clearInterval(cam.timer); cam.v.srcObject.getTracks().forEach(t => t.stop()); cam = null; }
+
+// ---------- 눈 시안 5가지 ----------
+// c: 그리는 곳, k: 시안, s: 왼쪽 -1 오른쪽 1, u: 크기 단위, f: 표정 값(open, happy, sad, wow, gx, gy)
+const EYES = ['반짝 눈망울', '도트 전광판', '한 줄 라인', '고양이 눈', '빛의 고리'];
+const MAIN = '#f28c5e', SOFT = '#ffe3d1', DEEP = '#7a2f14';
+function eye(c, k, x, y, s, u, f, t) {
+  const open = Math.max(.04, f.open), wow = f.wow;
+  c.save(); c.translate(x, y); c.lineCap = c.lineJoin = 'round';
+  const arc = (w, h, lw, col) => { c.strokeStyle = col; c.lineWidth = lw; c.beginPath(); c.moveTo(-w, h * .5); c.quadraticCurveTo(0, -h * 1.3, w, h * .5); c.stroke(); };
+  // 속상할 때 눈꺼풀이 비스듬히 내려와요
+  const lid = (R, tilt) => { if (f.sad < .05) return; c.rotate(s * tilt); c.beginPath(); c.rect(-R * 2, R * (-1 + f.sad * .55), R * 4, R * 4); c.clip(); c.rotate(-s * tilt); };
+  if (k === 0) {                                   // 큰 눈동자와 반짝임
+    const R = u * (1.55 + wow * .25);
+    if (f.happy > .5) arc(R * .95, R * .95, u * .5, MAIN);
+    else {
+      lid(R, .36);
+      c.beginPath(); c.ellipse(0, 0, R, R * open, 0, 0, 7); c.clip();
+      const g0 = c.createLinearGradient(0, -R, 0, R); g0.addColorStop(0, '#c9542b'); g0.addColorStop(1, '#ffb27f');
+      c.fillStyle = g0; c.fillRect(-R, -R, R * 2, R * 2);
+      const px = f.gx * u * .35, py = f.gy * u * .35, pr = R * (.58 - wow * .18);
+      c.fillStyle = '#35120a'; c.beginPath(); c.arc(px, py, pr, 0, 7); c.fill();
+      c.fillStyle = '#fff6ef'; c.beginPath(); c.arc(px - R * .34, py - R * .38, R * .25, 0, 7); c.arc(px + R * .32, py + R * .3, R * .12, 0, 7); c.fill();
+    }
+  } else if (k === 1) {                            // 네모 점으로 그리는 전광판
+    const S = f.happy > .5 ? ['..###..', '.#####.', '##...##', '#.....#', '.......', '.......', '.......']
+      : wow > .5 ? ['.#####.', '#.....#', '#.....#', '#..#..#', '#.....#', '#.....#', '.#####.']
+      : f.sad > .5 ? (s < 0 ? ['.......', '....##.', '..####.', '.######', '.######', '.######', '..####.'] : ['.......', '.##....', '.####..', '######.', '######.', '######.', '.####..'])
+      : ['..###..', '.#####.', '.#####.', '.#####.', '.#####.', '.#####.', '..###..'];
+    const q = u * .5, d = q * .8, off = open < .5;
+    for (let i = 0; i < 7; i++) for (let j = 0; j < 7; j++) {
+      const on = off ? i === 3 && j > 0 && j < 6 : S[i][j] === '#';
+      c.fillStyle = on ? (i < 2 && !off ? '#ffb48c' : MAIN) : '#24190f'; if (!on && f.dim) continue;
+      c.beginPath(); c.roundRect((j - 3) * q - d / 2 + Math.round(f.gx) * q * .5, (i - 3) * q - d / 2, d, d, d * .22); c.fill();
+    }
+  } else if (k === 2) {                            // 굵은 선 하나
+    const w = u * 1.35, lw = u * .46;
+    if (f.happy > .5) arc(w, u * 1.35, lw, MAIN);
+    else if (wow > .5) { c.strokeStyle = MAIN; c.lineWidth = lw; c.beginPath(); c.arc(0, 0, u * 1.2, 0, 7); c.stroke(); }
+    else if (f.sad > .5) { c.strokeStyle = MAIN; c.lineWidth = lw; c.beginPath(); c.moveTo(s * w, u * .5); c.lineTo(-s * w * .9, -u * .35); c.stroke(); }
+    else {
+      const h = u * .75 * open; c.strokeStyle = MAIN; c.lineWidth = lw; c.beginPath(); c.moveTo(-w, -h * .2); c.quadraticCurveTo(0, -h * 1.5, w, -h * .2); c.stroke();
+      if (open > .4) { c.fillStyle = SOFT; c.beginPath(); c.arc(f.gx * u * .5, u * .55 + f.gy * u * .2, u * .42, 0, 7); c.fill(); }
+    }
+  } else if (k === 3) {                            // 끝이 올라간 눈과 세로 눈동자
+    const w = u * 1.75, h = u * (1.45 + wow * .35) * (f.happy > .5 ? .5 : open);
+    c.rotate(s * (f.sad > .5 ? .24 : -.16));
+    if (f.happy > .5) arc(w * .95, u * 1.1, u * .42, MAIN);
+    else {
+      c.beginPath(); c.moveTo(-w, 0); c.quadraticCurveTo(-w * .15, -h * 1.75, w, 0); c.quadraticCurveTo(w * .15, h * 1.55, -w, 0); c.closePath();
+      const g3 = c.createRadialGradient(0, 0, u * .2, 0, 0, w); g3.addColorStop(0, '#ffd08a'); g3.addColorStop(1, '#ee7440');
+      c.fillStyle = g3; c.fill(); c.clip();
+      const px = f.gx * u * .45; c.fillStyle = '#2a0f07'; c.beginPath(); c.ellipse(px, 0, u * (.27 + wow * .5), u * 1.25, 0, 0, 7); c.fill();
+      c.fillStyle = '#fff6ef'; c.beginPath(); c.arc(px - u * .42, -u * .5, u * .17, 0, 7); c.fill();
+    }
+  } else {                                         // 천천히 도는 고리와 가운데 빛
+    const R = u * (1.35 + wow * .3), a = t / 2600 * s, y1 = Math.max(.12, open);
+    if (f.happy > .5) { arc(R, R * 1.1, u * .3, MAIN); arc(R * .55, R * .6, u * .18, SOFT); }
+    else {
+      lid(R * 1.1, .4); c.scale(1, y1); c.strokeStyle = MAIN; c.lineWidth = u * .26;
+      for (let i = 0; i < 3; i++) { c.beginPath(); c.arc(0, 0, R, a + i * 2.094, a + i * 2.094 + 1.55); c.stroke(); }
+      c.strokeStyle = '#a84a24'; c.lineWidth = u * .13; c.beginPath(); c.arc(0, 0, R * .66, 0, 7); c.stroke();
+      c.fillStyle = SOFT; c.beginPath(); c.arc(f.gx * u * .3, f.gy * u * .3, u * (.36 + wow * .16), 0, 7); c.fill();
+    }
+  }
+  c.restore();
+}
+function heart(c, x, y, q) { c.beginPath(); c.moveTo(x, y + q); c.bezierCurveTo(x - q * 2.1, y - q * .3, x - q * .9, y - q * 1.7, x, y - q * .55); c.bezierCurveTo(x + q * .9, y - q * 1.7, x + q * 2.1, y - q * .3, x, y + q); c.fill(); }
 
 // ---------- 얼굴 그리기: 느린 폰을 위해 작은 화면에 초당 30번만 ----------
 const cv = $('cv'), g = cv.getContext('2d', { alpha: false });
@@ -404,17 +522,12 @@ function draw(t) {
   const driftX = Math.sin(now / 97000) * W * .03, driftY = Math.cos(now / 71000) * H * .03;
   const cx = W * .5 + driftX, u = Math.min(W / 16, H / 8), cy = H * .43 + driftY + F.gy * u * .5, col = m === 'love' ? '#ff7fa5' : '#f28c5e';
   g.fillStyle = col;
+  const f = { open: F.open, happy: F.arc, sad: F.sad, wow: Math.max(0, Math.min(1, (F.w - 1) / .2)), gx: F.gx, gy: F.gy, bg: F.dim > .5 ? '#000' : '#0b1116', dim };
   for (const s of [-1, 1]) {
-    const x = cx + s * u * 3 + F.gx * u * .8, w = u * 1.9 * F.w, h = Math.max(u * .18, u * 2.9 * F.h * F.open);
-    if (F.love > .5) {
-      const q = u * 1.15; g.beginPath(); g.moveTo(x, cy + q); g.bezierCurveTo(x - q * 2.1, cy - q * .3, x - q * .9, cy - q * 1.7, x, cy - q * .55); g.bezierCurveTo(x + q * .9, cy - q * 1.7, x + q * 2.1, cy - q * .3, x, cy + q); g.fill(); continue;
-    }
-    g.beginPath(); g.roundRect(x - w / 2, cy - h / 2, w, h, Math.min(w, h) / 2); g.fill();
-    g.globalAlpha = 1; g.fillStyle = F.dim > .5 ? '#000' : '#0b1116';
-    if (F.arc > .02 && F.open > .5) { g.beginPath(); g.ellipse(x, cy + h / 2 + u * (1.9 - F.arc * 2.35), w * .62, u * 1.35, 0, 0, 7); g.fill(); g.fillRect(x - w, cy + h / 2 + u * (1.9 - F.arc * 2.35), w * 2, u * 2.4); }
-    if (F.sad > .02 && F.open > .5) { g.save(); g.translate(x, cy - h / 2); g.rotate(s * .38); g.fillRect(-w, -u * 1.4, w * 2, u * (.75 + F.sad * .95)); g.restore(); }
-    g.fillStyle = col; g.globalAlpha = 1 - F.dim * .75;
+    const x = cx + s * u * 3 + F.gx * u * .5;
+    if (F.love > .5) heart(g, x, cy, u * 1.15); else eye(g, S.eyes, x, cy, s, u, f, t);
   }
+  g.fillStyle = col;
   const my = cy + u * 2.35;
   if (S.talk === 'speaking') { const h = u * (.18 + F.mouth * 1.3); g.beginPath(); g.roundRect(cx - u * .9, my - h / 2, u * 1.8, h, Math.min(h / 2, u * .5)); g.fill(); }
   else if (S.talk === 'listening') for (let i = 0; i < 3; i++) { g.beginPath(); g.arc(cx + (i - 1) * u * .8, my, u * ((t / 300 | 0) % 3 === i ? .26 : .14), 0, 7); g.fill(); }
@@ -424,30 +537,32 @@ function draw(t) {
 // ---------- 켜기와 끄기 ----------
 let lock = null;
 async function awake() { try { lock = await navigator.wakeLock.request('screen'); } catch {} }
-document.addEventListener('visibilitychange', () => { if (S.on && !document.hidden) awake(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) wakeStop(); if (S.on && !document.hidden) awake(); });
 $('start').onclick = async () => {
   store.set('claude', $('key').value.trim()); store.set('alarm', $('alarm').value);
-  store.set('clap', $('clap').checked ? '1' : '0'); store.set('near', $('near').checked ? '1' : '0');
+  store.set('clap', $('clap').checked ? '1' : '0'); store.set('wake', $('wake').checked ? '1' : '0'); store.set('near', $('near').checked ? '1' : '0');
   micOnChunk = null; speaker(); speechSynthesis.getVoices();
   $('setup').style.display = 'none'; $('face').style.display = 'block';
   S.on = true; S.quiet = Date.now() + 2000; S.greetAfter = Date.now() + 5000; size(); requestAnimationFrame(draw);
   try { await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); } catch {}
   size(); awake(); setMood('happy', 2500); beep(1500, 90); beep(2000, 120, .12);
-  let msg = '화면을 눌러 말을 걸어 봐';
-  if ($('clap').checked) try { await openMic(); } catch { msg = '마이크를 쓸 수 없어 박수에는 반응하지 못해요.'; }
+  let msg = $('wake').checked ? '"클로드야"라고 불러 보세요' : '화면을 눌러 말을 걸어 보세요';
+  if ($('wake').checked && !Ears) msg = '이 브라우저는 이름을 들을 수 없어요. 크롬으로 여세요.';
+  wake.blocked = false; wake.retry = Date.now() + 2000;
+  if ($('clap').checked && !$('wake').checked) try { await openMic(); } catch { msg = '마이크를 쓸 수 없어 박수에는 반응하지 못해요.'; }
   if ($('near').checked) try { await openCam(); } catch { msg = '카메라를 쓸 수 없어 다가와도 알지 못해요.'; }
   say(msg);
 };
 $('gear').onclick = e => {
   e.stopPropagation();
-  S.on = false; S.alarmOn = false; if (session) session.end(); closeCam(); closeMic(); hush(); armSend('home');
+  S.on = false; S.alarmOn = false; wakeStop(); if (session) session.end(); closeCam(); closeMic(); hush(); armSend('home');
   if (lock) { lock.release().catch(() => {}); lock = null; }
   if (document.fullscreenElement) document.exitFullscreen();
   $('face').style.display = 'none'; $('setup').style.display = '';
 };
 $('face').onclick = () => {
   if (S.alarmOn) stopAlarm();
-  else if (S.talk === 'idle') startTalk();
+  else if (S.talk === 'idle') { if ($('wake').checked && Ears && !wake.blocked) say('"클로드야"라고 불러 보세요'); else startTalk(); }
   else if (session) session.end();
 };
 
@@ -510,8 +625,30 @@ $('tTouch').onpointerdown = e => {
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
+// 눈 고르기: 작은 화면에 표정을 번갈아 보여 줘요
+S.eyes = Math.min(4, Math.max(0, parseInt(store.get('eyes')) || 0));
+EYES.forEach((n, i) => {
+  const b = document.createElement('button'), c = document.createElement('canvas');
+  c.width = 300; c.height = 150; b.type = 'button'; b.setAttribute('role', 'radio'); b.append(c, `${i + 1}. ${n}`);
+  b.onclick = () => { S.eyes = i; store.set('eyes', String(i)); mark(); };
+  $('eyes').append(b);
+});
+const mark = () => [...$('eyes').children].forEach((b, i) => b.setAttribute('aria-checked', String(i === S.eyes)));
+mark();
+function preview() {
+  if (S.on || document.hidden) return;
+  const now = performance.now(), step = Math.floor(now / 1500) % 4, calm = { open: now % 2900 < 130 ? .05 : 1, happy: 0, sad: 0, wow: 0, gx: Math.sin(now / 900) * .7, gy: 0, bg: '#0b1116' };
+  const f = Object.assign(calm, [{}, { happy: 1 }, { wow: 1, open: 1 }, { sad: 1, open: 1 }][step]);
+  [...$('eyes').querySelectorAll('canvas')].forEach((c, i) => { const x = c.getContext('2d'); x.fillStyle = '#0b1116'; x.fillRect(0, 0, 300, 150); for (const s of [-1, 1]) eye(x, i, 150 + s * 70, 76, s, 24, f, now); });
+}
+preview(); setInterval(preview, 90);
+
 $('key').value = store.get('claude'); $('alarm').value = store.get('alarm');
-if (store.get('clap') === '0') $('clap').checked = false;
+$('wake').checked = store.get('wake') !== '0';
+$('clap').checked = !$('wake').checked && store.get('clap') === '1';
+// 음성 인식과 박수 듣기는 마이크를 함께 쓸 수 없어 하나만 골라요
+$('wake').onchange = () => { if ($('wake').checked) $('clap').checked = false; };
+$('clap').onchange = () => { if ($('clap').checked) $('wake').checked = false; };
 $('near').checked = store.get('near') === '1';
 </script>
 </body>
