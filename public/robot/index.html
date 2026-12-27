@@ -13,11 +13,11 @@
 html{color-scheme:dark}
 html,body{height:100%;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,"Noto Sans KR",sans-serif;-webkit-tap-highlight-color:transparent}
 button,input,select{font:inherit;color:inherit}
-#face{position:fixed;inset:0;display:none;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+#face{background:#000;position:fixed;inset:0;display:none;touch-action:manipulation;user-select:none;-webkit-user-select:none}
 #face canvas{width:100%;height:100%;display:block}
 #say{white-space:pre-line;position:absolute;left:8%;right:8%;bottom:5%;text-align:center;color:var(--dim);font-size:clamp(14px,2.6vw,20px);min-height:1.5em;pointer-events:none}
 #gear{position:absolute;top:10px;right:10px;width:48px;height:48px;border:0;background:none;color:var(--dim);opacity:.45;font-size:22px}
-#face.dim #clock,#face.dim #gear{opacity:.18}
+#clock,#gear{transition:opacity .6s}#face.plain #clock,#face.plain #gear{opacity:0}#face.dim #clock,#face.dim #gear{opacity:0}
 #clock{position:absolute;top:18px;left:22px;color:var(--dim);opacity:.7;pointer-events:none;font-variant-numeric:tabular-nums}
 #setup{max-width:640px;margin:0 auto;padding:28px 20px 60px}
 h1{font-size:26px;line-height:1.3}
@@ -133,7 +133,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('robot.' + k, v); } catch {} }
 };
 const wait = ms => new Promise(r => setTimeout(r, ms));
-const S = { on: false, talk: 'idle', mood: 'calm', moodUntil: 0, level: 0, alarmOn: false, alarmAt: 0, alarmDone: '', quiet: 0, lastArm: 0, greetAfter: 0, used: Date.now(), voice: false, eyes: 6 };
+const S = { on: false, talk: 'idle', mood: 'calm', moodUntil: 0, level: 0, alarmOn: false, alarmAt: 0, alarmDone: '', quiet: 0, lastArm: 0, greetAfter: 0, used: Date.now(), showUntil: 0, voice: false, eyes: 6 };
 const setMood = (m, ms = 6000) => { S.mood = m; S.moodUntil = Date.now() + ms; };
 let sayTimer = 0;
 function say(t, ms = 5000) { $('say').textContent = t; clearTimeout(sayTimer); if (t && ms) sayTimer = setTimeout(() => $('say').textContent = '', ms); }
@@ -951,6 +951,7 @@ const REST = 5 * 60000;
 let blinkAt = 0, lookAt = 0, last = 0;
 function size() { const r = Math.min(1, 960 / innerWidth); cv.width = Math.round(innerWidth * r); cv.height = Math.round(innerHeight * r); }
 addEventListener('resize', size);
+$('face').addEventListener('pointerdown', e => { const hid = $('face').classList.contains('plain'); S.showUntil = Date.now() + 6000; if (hid && e.target === $('gear')) S.noGear = Date.now() + 500; }, true);
 function draw(t) {
   if (!S.on) return;
   requestAnimationFrame(draw);
@@ -980,13 +981,13 @@ function draw(t) {
   if (S.talk !== 'idle' || S.alarmOn || S.mood !== 'calm') S.used = now;
   const dim = now - S.used > REST;
   to('dim', dim ? 1 : 0);
-  g.globalAlpha = 1; g.fillStyle = F.dim > .5 ? '#000' : '#0b1116'; g.fillRect(0, 0, W, H);
+  g.globalAlpha = 1; g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
   g.globalAlpha = 1 - F.dim * .75;
-  $('face').classList.toggle('dim', dim);
+  $('face').classList.toggle('dim', dim); $('face').classList.toggle('plain', now > S.showUntil);   // 시계와 톱니는 만졌을 때만 잠깐 보여요
   const driftX = Math.sin(now / 97000) * W * .03, driftY = Math.cos(now / 71000) * H * .03;
   const cx = W * .5 + driftX, u = Math.min(W / 16, H / 8), cy = H * .43 + driftY + F.gy * u * .5, col = m === 'love' && S.eyes !== 6 ? '#ff7fa5' : '#f28c5e';
   g.fillStyle = col;
-  const f = { open: F.open, happy: F.arc, sad: F.sad, wow: Math.max(0, Math.min(1, (F.w - 1) / .2)), gx: F.gx, gy: F.gy, bg: F.dim > .5 ? '#000' : '#0b1116', dim };
+  const f = { open: F.open, happy: F.arc, sad: F.sad, wow: Math.max(0, Math.min(1, (F.w - 1) / .2)), gx: F.gx, gy: F.gy, bg: '#000', dim };
   const pal = S.eyes === 5, hero = S.eyes === 7;
   if (pal) buddy(g, cx, cy + u * .98, u, { ...f, love: F.love > .5, talk: S.talk === 'speaking', mouth: F.mouth, sleep: sleepy }, t);
   else if (hero) guard(g, W, H, F.now, { ...f, talk: S.talk === 'speaking', mouth: F.mouth }, t, BARS);
@@ -1013,7 +1014,7 @@ $('start').onclick = async () => {
   store.set('wake', $('wake').checked ? '1' : '0'); store.set('near', $('near').checked ? '1' : '0');
   micOnChunk = null; speaker(); speechSynthesis.getVoices();
   $('setup').style.display = 'none'; $('face').style.display = 'block';
-  S.on = true; S.used = Date.now(); S.quiet = Date.now() + 2000; S.greetAfter = Date.now() + 5000; size(); requestAnimationFrame(draw);
+  S.on = true; S.used = Date.now(); S.showUntil = Date.now() + 8000; S.quiet = Date.now() + 2000; S.greetAfter = Date.now() + 5000; size(); requestAnimationFrame(draw);
   try { await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); } catch {}
   size(); awake(); setMood('happy', 2500); beep(1500, 90); beep(2000, 120, .12);
   const named = $('wake').checked && wake.T.length;
@@ -1022,6 +1023,7 @@ $('start').onclick = async () => {
   if ($('near').checked) try { await openCam(); } catch { msg = '카메라를 쓸 수 없어 다가와도 알지 못해요.'; }
   say(msg);
 };
+$('gear').addEventListener('click', e => { if (Date.now() < (S.noGear || 0)) e.stopImmediatePropagation(); }, true);   // 안 보일 때 잘못 눌러 설정이 열리지 않게
 $('gear').onclick = e => {
   e.stopPropagation();
   S.on = false; S.alarmOn = false; wakeStop(); if (session) session.end(); closeCam(); closeMic(); hush(); armSend('home');
