@@ -672,55 +672,58 @@ function buddy(c, cx, cy, u, f, t) {
   else if (f.happy > .5) { P(-1, 4, ink, 3, 1); P(0, 5, ink); } else if (f.wow > .5) P(0, 4, ink, 1, 2); else if (f.sad > .5) { P(0, 4, ink); P(-1, 5, ink); P(1, 5, ink); } else P(0, 4, ink);
   if (f.sleep) { c.fillStyle = '#ded4ff'; c.font = `700 ${q * 4}px monospace`; for (let i = 0; i < 3; i++) { const k = (t / 2400 + i / 3) % 1; c.globalAlpha *= 1; c.fillText('z', cx + (11 + k * 5) * q, cy - (8 + k * 9) * q); } }
 }
-// ---------- 기본 눈의 감정 표현 16가지 ----------
-function feel(c, x, y, u, m, open, gx, gy, t) {     // x, y는 두 눈의 가운데
-  const W = u * 1.9, H = u * 2.9, gap = u * 3, line = u * .5, beat = Math.sin(t / 260), hush = c.globalAlpha;
+// ---------- 기본 눈의 감정 표현 16가지: 평온한 눈 모양은 그대로 두고 높이, 기울기, 눈꺼풀, 움직임만 바꿔요 ----------
+// h 높이, w 너비, tilt 기울기(안쪽이 +), top 위 눈꺼풀, slope 눈꺼풀 기울기(바깥이 처지면 +), low 아래 눈꺼풀, x y 위치
+const POSE = {
+  calm: {}, happy: { low: .34 }, laugh: { h: .8, low: .42 }, excited: { h: 1.1, w: 1.04 }, love: { low: .2 },
+  shy: { h: .72, x: .5, y: .45 }, proud: { top: .32 }, wink: { low: .16 }, surprised: { h: 1.2, w: 1.06 }, curious: { h: .94 },
+  think: { h: .84, x: .55, y: -.5, top: .12 }, sad: { h: .92, top: .16, slope: .3, y: .2 }, cry: { h: .84, top: .22, slope: .34, y: .3 },
+  angry: { h: .92, top: .2, slope: -.32 }, sleepy: { h: .95, top: .66, y: .15 }, dizzy: { h: .94 }
+};
+const G = { h: 1, w: 1, tilt: 0, top: 0, slope: 0, low: 0, x: 0, y: 0 };
+function feel(c, x, y, u, m, open, gx, gy, t, pose) {   // x, y는 두 눈의 가운데. pose는 앞 표정에서 부드럽게 옮겨 온 값
+  const v = pose || { ...G, ...POSE[m] }, W = u * 1.9 * v.w, H = u * 2.9 * v.h, gap = u * 3, beat = Math.sin(t / 260), hush = c.globalAlpha, tip = '#ffd9a8';
   c.save(); c.translate(x, y); c.lineCap = c.lineJoin = 'round';
-  const stroke = (w, col = MAIN) => { c.strokeStyle = col; c.lineWidth = w; c.stroke(); };
-  const pill = (w, h) => { h = Math.max(u * .2, h * open); c.beginPath(); c.roundRect(-w / 2, -h / 2, w, h, Math.min(w, h) / 2); };
-  const curve = (w, h) => { c.beginPath(); c.moveTo(-w, h * .5); c.quadraticCurveTo(0, -h * 1.2, w, h * .5); };
-  const cut = (tilt, down, side = 1) => { c.rotate(tilt); c.beginPath(); c.rect(-u * 4, side > 0 ? -H / 2 + down : -u * 8, u * 8, side > 0 ? u * 9 : u * 8 + H / 2 - down); c.clip(); c.rotate(-tilt); };
-  if (m === 'laugh') c.translate(0, Math.abs(Math.sin(t / 90)) * -u * .35);
-  if (m === 'excited') c.translate(0, Math.abs(Math.sin(t / 150)) * -u * .5);
-  if (m === 'angry') c.translate(Math.sin(t / 38) * u * .07, 0);
-  if (m === 'curious') c.rotate(-.09 + beat * .02);
-  if (m === 'dizzy') c.rotate(Math.sin(t / 500) * .1);
+  if (m === 'laugh') c.translate(0, Math.abs(Math.sin(t / 95)) * -u * .32);
+  if (m === 'excited') c.translate(0, Math.abs(Math.sin(t / 160)) * -u * .45);
+  if (m === 'happy') c.translate(0, beat * u * .08);
+  if (m === 'angry') c.translate(Math.sin(t / 38) * u * .06, 0);
+  if (m === 'curious') c.rotate(-.1 + beat * .02);
+  if (m === 'dizzy') c.rotate(Math.sin(t / 330) * .16);
   for (const s of [-1, 1]) {
-    c.save(); c.translate(s * gap + gx * u * .5, gy * u * .3); c.fillStyle = MAIN;
-    if (m === 'happy') { curve(W * .62, u * 1.5); stroke(u * .62); }
-    else if (m === 'laugh') { c.beginPath(); c.moveTo(s * W * .5, -u * .85); c.lineTo(-s * W * .42, 0); c.lineTo(s * W * .5, u * .85); stroke(u * .55); }
-    else if (m === 'excited') { const R = u * (1.6 + beat * .12); c.rotate(Math.sin(t / 300) * .12); c.beginPath(); for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, q = i % 2 ? R * .52 : R; c[i ? 'lineTo' : 'moveTo'](Math.cos(a) * q, Math.sin(a) * q); } c.closePath(); c.fill(); stroke(u * .3); }
-    else if (m === 'love') { c.fillStyle = '#ff7fa5'; heart(c, 0, 0, u * (1.15 + Math.max(0, beat) * .18)); }
-    else if (m === 'shy') { c.translate(u * .35, u * .25); curve(W * .5, -u * .8); stroke(line); }
-    else if (m === 'proud') { cut(s * -.1, H * .42); pill(W * 1.05, H * .95); c.fill(); }
-    else if (m === 'wink' && s > 0) { curve(W * .6, u * 1.1); stroke(u * .55); }
-    else if (m === 'surprised') { const R = u * (1.55 + Math.sin(t / 90) * .04); c.beginPath(); c.ellipse(0, 0, R, Math.max(u * .2, R * 1.12 * open), 0, 0, 7); c.fill(); c.fillStyle = '#ffe3d1'; if (open > .5) { c.beginPath(); c.arc(-R * .32, -R * .42, R * .24, 0, 7); c.fill(); } }
-    else if (m === 'curious') { pill(W * (s > 0 ? 1.15 : .92), H * (s > 0 ? 1.12 : .72)); c.fill(); }
-    else if (m === 'think') { c.translate(u * .45 + Math.sin(t / 900) * u * .25, -u * .5); cut(0, H * .2); pill(W * .95, H * .8); c.fill(); }
-    else if (m === 'sad' || m === 'cry') { cut(s * .42, m === 'cry' ? u * .95 : u * .6); if (m === 'cry') c.translate(0, u * .2 + Math.sin(t / 120) * u * .05); pill(W, H * .92); c.fill(); }
-    else if (m === 'angry') { cut(-s * .42, u * .95); pill(W * 1.08, H * .9); c.fill(); }
-    else if (m === 'sleepy') { const d = .5 + .5 * Math.sin(t / 1100); c.translate(0, u * .5); pill(W * 1.05, H * (.1 + d * .16)); c.fill(); }
-    else if (m === 'dizzy') { c.rotate(t / 420 * s); c.beginPath(); for (let i = 0; i < 46; i++) { const a = i * .32, q = u * (.12 + i * .034); c[i ? 'lineTo' : 'moveTo'](Math.cos(a) * q, Math.sin(a) * q); } stroke(u * .3); }
-    else { pill(W, H); c.fill(); }
+    let o = open, h = H;
+    if (m === 'wink' && s > 0) o = Math.min(o, .1);
+    if (m === 'curious' && s < 0) h *= .84;
+    if (m === 'sleepy') o *= .94 + .06 * Math.sin(t / 1100);
+    if (m === 'dizzy') h *= 1 + s * .08 * Math.sin(t / 240);
+    c.save(); c.translate(s * gap + (gx * .5 + v.x) * u, (gy * .3 + v.y) * u); c.rotate(-s * v.tilt);
+    if (o > .5) {                                  // 눈꺼풀: 눈 모양은 그대로 두고 보이는 부분만 조금 가려요
+      if (v.top > .01) { c.rotate(s * v.slope); c.beginPath(); c.rect(-u * 5, -H / 2 + H * v.top, u * 10, u * 9); c.clip(); c.rotate(-s * v.slope); }
+      if (v.low > .01) { const Y = H / 2 - H * v.low; c.beginPath(); c.moveTo(-u * 5, -u * 9); c.lineTo(u * 5, -u * 9); c.lineTo(u * 5, Y + u * .5); c.lineTo(W * .75, Y + u * .5); c.quadraticCurveTo(0, Y - u * .5, -W * .75, Y + u * .5); c.lineTo(-u * 5, Y + u * .5); c.closePath(); c.clip(); }
+    }
+    h = Math.max(u * .22, h * o); c.fillStyle = MAIN; c.beginPath(); c.roundRect(-W / 2, -h / 2, W, h, Math.min(W, h) / 2); c.fill();
     c.restore();
   }
-  // 표정을 돕는 작은 표시
-  const k = (t / 1500) % 1;
-  if (m === 'shy' || m === 'laugh' || m === 'love') { c.fillStyle = '#ff8fa8'; c.globalAlpha = hush * .55; for (const s of [-1, 1]) { c.beginPath(); c.ellipse(s * gap * 1.45, u * 1.75, u * .8, u * .38, 0, 0, 7); c.fill(); } c.globalAlpha = hush; }
-  if (m === 'cry') { c.fillStyle = '#7cc8ff'; for (const s of [-1, 1]) for (const o of [0, .5]) { const q = (k + o) % 1; c.globalAlpha = hush * (1 - q * .7); const X = s * gap * 1.05, Y = u * (1.5 + q * 2); c.beginPath(); c.moveTo(X, Y - u * .5); c.quadraticCurveTo(X + u * .48, Y + u * .3, X, Y + u * .36); c.quadraticCurveTo(X - u * .48, Y + u * .3, X, Y - u * .5); c.fill(); } c.globalAlpha = hush; }
-  if (m === 'angry') { c.save(); c.translate(gap * 1.75, -u * 1.7); const z = 1 + Math.sin(t / 110) * .08; c.scale(z, z); for (let i = 0; i < 4; i++) { c.rotate(Math.PI / 2); c.beginPath(); c.moveTo(u * .15, u * .55); c.quadraticCurveTo(u * .18, u * .18, u * .55, u * .15); stroke(u * .17, '#ff5a4d'); } c.restore(); }
-  if (m === 'curious') { c.fillStyle = '#ffd9a8'; c.font = `800 ${u * 1.7}px system-ui,sans-serif`; c.textAlign = 'center'; c.fillText('?', gap * 1.75, -u * 1.1 + beat * u * .12); }
-  if (m === 'think') { c.fillStyle = '#ffd9a8'; for (let i = 0; i < 3; i++) { c.beginPath(); c.arc(gap * 1.6 + i * u * .6, -u * (1.7 + i * .3), u * (.12 + i * .06) * (1 + .3 * Math.sin(t / 220 - i)), 0, 7); c.fill(); } }
-  if (m === 'excited' || m === 'proud') { c.fillStyle = '#ffd9a8'; for (const [X, Y, o] of [[-1.85, -1.5, 0], [1.85, -1.1, .4], [1.7, 1.4, .7]]) { const z = Math.abs(Math.sin((t / 700 + o) * Math.PI)) * u * .42; c.beginPath(); for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4, q = i % 2 ? z * .3 : z; c[i ? 'lineTo' : 'moveTo'](X * gap + Math.cos(a) * q, Y * u + Math.sin(a) * q); } c.fill(); } }
-  if (m === 'sleepy') { c.fillStyle = '#ffd9a8'; c.textAlign = 'left'; for (let i = 0; i < 3; i++) { const q = (t / 3200 + i / 3) % 1; c.globalAlpha = hush * (1 - q); c.font = `800 ${u * (.6 + q * .8)}px system-ui,sans-serif`; c.fillText('z', gap * 1.45 + q * u * 1.8, -u * (.4 + q * 2)); } c.globalAlpha = hush; }
-  if (m === 'surprised') { for (const s of [-1, 1]) for (const a of [-.5, 0, .5]) { c.beginPath(); c.moveTo(s * (gap * 1.62), a * u * 2); c.lineTo(s * (gap * 1.62 + u * .55), a * u * 2.6); stroke(u * .16, '#ffd9a8'); } }
+  // 감정을 돕는 작은 표시 (눈 바깥에만)
+  const k = (t / 1500) % 1, spark = (X, Y, z) => { c.beginPath(); for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4, q = i % 2 ? z * .3 : z; c[i ? 'lineTo' : 'moveTo'](X + Math.cos(a) * q, Y + Math.sin(a) * q); } c.fill(); };
+  const line = (w, col) => { c.strokeStyle = col; c.lineWidth = w; c.stroke(); };
+  if (m === 'shy' || m === 'laugh' || m === 'love') { c.fillStyle = '#ff8fa8'; c.globalAlpha = hush * (m === 'laugh' ? .4 : .6); for (const s of [-1, 1]) { c.beginPath(); c.ellipse(s * gap * 1.42, u * 1.9, u * .75, u * .34, 0, 0, 7); c.fill(); } c.globalAlpha = hush; }
+  if (m === 'love') { c.fillStyle = '#ff7fa5'; for (const [X, o] of [[1.62, 0], [1.85, .5]]) { const q = (k * .7 + o) % 1; c.globalAlpha = hush * Math.sin(q * Math.PI); heart(c, gap * X + Math.sin(q * 6) * u * .15, u * (.4 - q * 2.2), u * .32); } c.globalAlpha = hush; }
+  if (m === 'cry') { c.fillStyle = '#7cc8ff'; for (const s of [-1, 1]) for (const o of [0, .5]) { const q = (k + o) % 1; c.globalAlpha = hush * (1 - q * .7); const X = s * gap * 1.08, Y = u * (1.95 + q * 1.7); c.beginPath(); c.moveTo(X, Y - u * .5); c.quadraticCurveTo(X + u * .44, Y + u * .28, X, Y + u * .33); c.quadraticCurveTo(X - u * .44, Y + u * .28, X, Y - u * .5); c.fill(); } c.globalAlpha = hush; }
+  if (m === 'angry') { c.save(); c.translate(gap * 1.72, -u * 1.6); const z = 1 + Math.sin(t / 110) * .08; c.scale(z, z); for (let i = 0; i < 4; i++) { c.rotate(Math.PI / 2); c.beginPath(); c.moveTo(u * .14, u * .5); c.quadraticCurveTo(u * .16, u * .16, u * .5, u * .14); line(u * .15, '#ff5a4d'); } c.restore(); }
+  if (m === 'curious') { c.fillStyle = tip; c.font = `800 ${u * 1.5}px system-ui,sans-serif`; c.textAlign = 'center'; c.fillText('?', gap * 1.7, -u * .9 + beat * u * .12); }
+  if (m === 'think') { c.fillStyle = tip; for (let i = 0; i < 3; i++) { c.beginPath(); c.arc(gap * 1.62 + i * u * .55, -u * (1.5 + i * .3), u * (.12 + i * .05) * (1 + .3 * Math.sin(t / 220 - i)), 0, 7); c.fill(); } }
+  if (m === 'excited' || m === 'proud') { c.fillStyle = tip; for (const [X, Y, o] of [[-1.7, -1.4, 0], [1.72, -1.2, .4], [1.62, 1.4, .7]]) spark(X * gap, Y * u, Math.abs(Math.sin((t / 700 + o) * Math.PI)) * u * (m === 'proud' ? .34 : .5)); }
+  if (m === 'sleepy') { c.fillStyle = tip; c.textAlign = 'left'; for (let i = 0; i < 3; i++) { const q = (t / 3200 + i / 3) % 1; c.globalAlpha = hush * (1 - q); c.font = `800 ${u * (.55 + q * .7)}px system-ui,sans-serif`; c.fillText('z', gap * 1.45 + q * u * 1.7, -u * (.2 + q * 1.9)); } c.globalAlpha = hush; }
+  if (m === 'surprised') for (const s of [-1, 1]) for (const a of [-.5, 0, .5]) { c.beginPath(); c.moveTo(s * gap * 1.56, a * u * 1.8); c.lineTo(s * (gap * 1.56 + u * .5), a * u * 2.4); line(u * .14, tip); }
+  if (m === 'dizzy') { c.save(); c.translate(gap * 1.72, -u * 1.5); c.rotate(t / 380); c.beginPath(); for (let i = 0; i < 34; i++) { const a = i * .38, q = u * i * .018; c[i ? 'lineTo' : 'moveTo'](Math.cos(a) * q, Math.sin(a) * q); } line(u * .13, tip); c.restore(); }
   c.restore();
 }
 function heart(c, x, y, q) { c.beginPath(); c.moveTo(x, y + q); c.bezierCurveTo(x - q * 2.1, y - q * .3, x - q * .9, y - q * 1.7, x, y - q * .55); c.bezierCurveTo(x + q * .9, y - q * 1.7, x + q * 2.1, y - q * .3, x, y + q); c.fill(); }
 
 // ---------- 얼굴 그리기: 느린 폰을 위해 작은 화면에 초당 30번만 ----------
 const cv = $('cv'), g = cv.getContext('2d', { alpha: false });
-const F = { w: 1, h: 1, open: 1, sq: 1, gx: 0, gy: 0, tx: 0, ty: 0, arc: 0, sad: 0, mouth: 0, love: 0, dim: 0, want: 'calm', now: 'calm', swap: 0 };
+const F = { w: 1, h: 1, open: 1, sq: 1, gx: 0, gy: 0, tx: 0, ty: 0, arc: 0, sad: 0, mouth: 0, love: 0, dim: 0, want: 'calm', now: 'calm', pose: { h: 1, w: 1, tilt: 0, top: 0, slope: 0, low: 0, x: 0, y: 0 } };
 let blinkAt = 0, lookAt = 0, last = 0;
 function size() { const r = Math.min(1, 960 / innerWidth); cv.width = Math.round(innerWidth * r); cv.height = Math.round(innerHeight * r); }
 addEventListener('resize', size);
@@ -743,10 +746,10 @@ function draw(t) {
   let lv = 0;
   if (S.voice) lv = .3 + .35 * Math.abs(Math.sin(t / 95)) + .25 * Math.abs(Math.sin(t / 41));
   let mood = S.alarmOn ? 'excited' : sleepy ? 'sleepy' : S.talk === 'connecting' && S.mood === 'calm' ? 'think' : S.mood;
-  if (mood !== F.want) { F.want = mood; F.swap = t + 90; }
-  if (t > F.swap) F.now = F.want;
+  F.now = F.want = mood;
+  const goal = { ...G, ...POSE[mood] }; for (const n in G) F.pose[n] += (goal[n] - F.pose[n]) * Math.min(1, k * .8);
   const to = (n, v, q = k) => F[n] += (v - F[n]) * q, m = PLAIN[S.alarmOn ? 'surprised' : S.mood] || (S.alarmOn ? 'surprised' : S.mood);
-  to('open', blink || F.now !== F.want ? .06 : sleepy ? .1 : 1, blink ? .8 : k); to('w', m === 'surprised' ? 1.2 : 1); to('h', m === 'surprised' ? 1.15 : 1);
+  to('open', blink ? .06 : sleepy && S.eyes !== 6 ? .1 : 1, blink ? .8 : k); to('w', m === 'surprised' ? 1.2 : 1); to('h', m === 'surprised' ? 1.15 : 1);
   to('arc', m === 'happy' ? 1 : 0); to('sad', m === 'sad' ? 1 : 0); to('love', m === 'love' ? 1 : 0);
   to('gx', F.tx); to('gy', F.ty); to('mouth', lv, .5);
   // 화면 자국을 줄이려고 10분 동안 쓰지 않으면 어둡게 하고, 얼굴 자리를 천천히 옮겨요
@@ -762,7 +765,7 @@ function draw(t) {
   const f = { open: F.open, happy: F.arc, sad: F.sad, wow: Math.max(0, Math.min(1, (F.w - 1) / .2)), gx: F.gx, gy: F.gy, bg: F.dim > .5 ? '#000' : '#0b1116', dim };
   const pal = S.eyes === 5;
   if (pal) buddy(g, cx, cy + u * .98, u, { ...f, love: F.love > .5, talk: S.talk === 'speaking', mouth: F.mouth, sleep: sleepy }, t);
-  else if (S.eyes === 6) feel(g, cx, cy, u, F.now, F.open, F.gx, F.gy, t);
+  else if (S.eyes === 6) feel(g, cx, cy, u, F.now, F.open, F.gx, F.gy, t, F.pose);
   else for (const s of [-1, 1]) {
     const x = cx + s * u * 3 + F.gx * u * .5;
     if (F.love > .5) heart(g, x, cy, u * 1.15); else eye(g, S.eyes, x, cy, s, u, f, t);
