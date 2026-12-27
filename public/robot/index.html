@@ -75,6 +75,10 @@ label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);
   <video id="scanView" muted playsinline hidden style="width:100%;max-height:60vh;border-radius:10px;margin-top:10px;background:#000"></video>
   <div class="hint">키는 이 폰에만 저장돼요. 말소리는 크롬의 음성 인식(구글)이 글로 바꾸고, 그 글이 Claude(Anthropic)로 전송돼요. 날씨는 Open-Meteo에서 가져와요. 개인정보는 말하지 마세요. 사용한 만큼 요금이 나와요.</div>
 
+  <h2>할 일과 기억</h2>
+  <p class="hint">"10분 뒤에 알려 줘", "장보기에 우유 넣어 줘", "내 커피 취향 기억해 줘"처럼 말하면 여기에 쌓여요. 이 폰에만 저장되고, 대화할 때 필요한 내용은 Claude로 전송돼요.</p>
+  <div id="memo"></div>
+
   <h2>3. 로봇 팔</h2>
   <div class="row">
     <button class="btn" id="arm">블루투스로 연결</button>
@@ -117,6 +121,7 @@ label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);
 'use strict';
 const $ = id => document.getElementById(id);
 const MODEL = 'claude-haiku-5-5';
+const AGENT = ' 너는 비서처럼 일해. 부탁을 받으면 필요한 도구를 스스로 골라 여러 개라도 차례로 써서 끝까지 해내고, 한 일을 짧게 알려 줘. 도구가 성공했다고 답한 일만 했다고 말하고, 안 되는 일은 안 된다고 솔직하게 말해. 꼭 필요한 정보가 빠졌을 때만 한 가지 물어봐. 여러 개를 지우는 일은 먼저 확인받아. 사용자가 기억해 달라고 할 때만 remember를 써. 비밀번호나 카드 번호는 저장하지 마. 캘린더와 메일은 아직 연결되지 않아서 일정을 물으면 그렇게 말해.';
 const PERSONA = '너는 책상 옆에 사는 작은 로봇이고 이름은 클로드야. 항상 한국어 존댓말로 말하고 반말은 절대 쓰지 마. 친절하게, 짧게 한두 문장으로 말해. ' +
   '대답할 때마다 내용에 어울리는 표정을 set_mood로 하나 고르고, 대답할 말도 같은 차례에 함께 말해. 몸을 움직이고 싶으면 move_body를 써. 알람 부탁을 받으면 set_alarm을 써. 날씨는 get_weather로, 최신 소식이나 확실하지 않은 사실은 web_search로 찾아서 답해. 찾아도 모르면 모른다고 말해. 지역을 모르면 물어봐. ' +
   '사용자가 네 말을 끊고 말하면 끊긴 말은 반복하지 말고 새 말에 맞게 답해. 이어서 말해 달라고 하면 남은 내용을 말해. ' +
@@ -223,7 +228,46 @@ const TOOLS = [
   ['set_mood', '로봇의 표정을 바꾼다. ' + Object.entries(MOODS).map(([k, v]) => k + '=' + v).join(', '), 'mood', Object.keys(MOODS)],
   ['set_alarm', '알람을 맞추거나 끈다. 24시간제 HH:MM, 끄려면 off', 'time', null]
 ].map(([name, description, arg, list]) => ({ name, description, input_schema: { type: 'object', required: [arg], properties: { [arg]: list ? { type: 'string', enum: list } : { type: 'string' } } } }));
+const str = (description, list) => ({ type: 'string', ...(description && { description }), ...(list && { enum: list }) });
+TOOLS.push(
+  { name: 'set_reminder', description: '타이머나 알림을 맞춘다. 시간이 되면 로봇이 text를 소리 내어 말한다. "10분 뒤"는 minutes, 정해진 때는 at을 쓴다', input_schema: { type: 'object', required: ['text'], properties: { text: str('그때 말해 줄 존댓말 문장'), minutes: { type: 'number' }, at: str('폰의 현지 시각 YYYY-MM-DDTHH:MM') } } },
+  { name: 'notes', description: '할 일, 장보기, 메모 목록과 맞춰 둔 알림을 보거나 고친다. 지우거나 끝내기 전에는 show로 id를 확인한다', input_schema: { type: 'object', required: ['action'], properties: { action: str('', ['show', 'add', 'remove']), list: str('add에 필요', ['할 일', '장보기', '메모']), items: { type: 'array', items: { type: 'string' }, description: 'add는 내용, remove는 id' } } } },
+  { name: 'remember', description: '사용자에 대해 앞으로도 기억할 사실을 저장한다', input_schema: { type: 'object', required: ['fact'], properties: { fact: str() } } }
+);
+// 할 일, 알림, 기억은 이 폰에만 저장해요
+const Memo = {
+  all() { try { return JSON.parse(store.get('memo') || '[]'); } catch { return []; } },
+  put(a) { store.set('memo', JSON.stringify(a)); memoShow(); },
+  add(list, text, at) { const a = this.all(); if (a.length >= 200) return ''; const id = Date.now().toString(36).slice(-5) + Math.random().toString(36).slice(2, 5); a.push({ id, list, text: String(text).slice(0, 300), ...(at && { at }) }); this.put(a); return id; },
+  del(ids) { const a = this.all(), b = a.filter(x => !ids.includes(x.id)); this.put(b); return a.length - b.length; }
+};
+const when = n => new Date(n).toLocaleString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' });
+function agentTool(name, a) {
+  if (name === 'set_reminder') {
+    const at = a.minutes > 0 ? Date.now() + a.minutes * 60000 : new Date(a.at || '').getTime();
+    if (!(at > Date.now() - 1000) || !a.text) return '실패: 시간이 없거나 이미 지난 때임. 지금은 ' + when(Date.now());
+    return Memo.add('알림', a.text, at) ? '맞춤: ' + when(at) + '. 로봇 화면이 켜져 있어야 울림' : '실패: 저장 공간이 가득 참';
+  }
+  if (name === 'remember') return a.fact && Memo.add('기억', a.fact) ? '저장함' : '실패';
+  if (name === 'notes') {
+    const items = (a.items || []).map(String);
+    if (a.action === 'show') return JSON.stringify(Memo.all().map(x => ({ id: x.id, 목록: x.list, 내용: x.text, ...(x.at && { 때: when(x.at) }) })));
+    if (a.action === 'add') { if (!a.list || !items.length) return '실패: 목록이나 내용이 없음'; const n = items.filter(x => Memo.add(a.list, x)).length; return n + '개 저장함' + (n < items.length ? ', 나머지는 공간이 가득 차서 실패' : ''); }
+    if (a.action === 'remove') return Memo.del(items) + '개 지움';
+  }
+}
+let telling = false;
+async function tellDue() {                       // 시간이 된 알림을 말해요. 대화 중이면 끝난 뒤에 말해요
+  if (telling || S.talk !== 'idle' || S.alarmOn) return;
+  const x = Memo.all().find(m => m.at && m.at <= Date.now()); if (!x) return;
+  telling = true; wakeStop(); closeMic(); S.talk = 'connecting'; Memo.del([x.id]);
+  const stop = { ended: false }; session = { end() { stop.ended = true; if (stop.onEnd) stop.onEnd(); } };
+  setMood('excited', 6000); armSend('hi'); beep(1200, 120); beep(1600, 160, .18); await wait(500);
+  try { await speakAll((Date.now() - x.at > 120000 ? '늦었지만 알려 드려요. ' : '') + x.text, stop, { cut: false }); } catch {}
+  say(x.text, 15000); session = null; S.voice = false; S.barge = null; S.talk = 'idle'; S.quiet = Date.now() + 1500; wake.retry = Date.now() + 900; telling = false;
+}
 function runTool(name, a = {}) {
+  const done = agentTool(name, a); if (done !== undefined) return done;
   if (name === 'move_body') {
     const m = { up: 'look 0 14', down: 'look 0 -14', left: 'look 35 0', right: 'look -35 0' }[a.action] || (['hi', 'dance', 'nod', 'shake', 'home'].includes(a.action) ? a.action : '');
     if (!m) return '모르는 동작';
@@ -267,7 +311,7 @@ async function weather(city, signal) {
 async function askClaude(key, system, history, stop) {   // 도구를 쓰면 결과를 돌려주고 말할 글을 받아요
   let words = '', cleaned = false;
   const base = history.length, from = new Set(), slow = setTimeout(() => !stop.ended && say('찾아보는 중이에요', 0), 3500);
-  try { for (let turn = 0; turn < 7; turn++) {
+  try { for (let turn = 0; turn < 10; turn++) {
     const late = setTimeout(() => stop.abort(), 45000);
     let res, d;
     try {
@@ -558,7 +602,7 @@ async function startTalk({ first = '네, 부르셨어요?', said = '' } = {}) {
     if (!Ears) throw new Told('이 브라우저는 음성 인식이 안 돼요. 크롬으로 여세요.');
     closeMic();                                  // 음성 인식과 이름 듣기는 마이크를 함께 쓸 수 없어요
     // 대화가 끝날 때까지 같은 내용을 보내야 해서 시각은 시작할 때 한 번만 넣어요
-    const system = PERSONA + ' 이 대화를 시작한 때는 ' + new Date().toLocaleString('ko-KR', { dateStyle: 'full', timeStyle: 'short' }) + '이야.';
+    const system = PERSONA + ' 이 대화를 시작한 때는 ' + new Date().toLocaleString('ko-KR', { dateStyle: 'full', timeStyle: 'short' }) + '이야.' + AGENT + (Memo.all().some(x => x.list === '기억') ? ' 사용자가 기억해 달라고 한 것: ' + Memo.all().filter(x => x.list === '기억').map(x => x.text).join(' / ') : '');
     const history = [];
     if (said) history.push({ role: 'user', content: said });    // "클로드야, 내일 일곱 시에 깨워 줘"처럼 한 번에 말한 경우
     else {
@@ -603,7 +647,7 @@ function setAlarm(t) { $('alarm').value = t; store.set('alarm', t); S.alarmDone 
 function stopAlarm() { S.alarmOn = false; setMood('happy', 4000); armSend('home'); say('좋은 하루 보내세요!'); }
 setInterval(() => {
   if (!S.on) return;
-  wakeStart();
+  wakeStart(); tellDue();
   const d = new Date(), hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'), id = d.toDateString() + hm;
   $('clock').textContent = hm + ($('alarm').value ? '  ·  알람 ' + $('alarm').value : '') + (S.talk === 'idle' && wake.on ? '  ·  이름 기다리는 중' : '');
   if ($('alarm').value === hm && S.alarmDone !== id) {
@@ -1123,6 +1167,16 @@ $('fitBarge').onclick = async () => {
   } catch (e) { out.textContent = e.name === 'NotAllowedError' ? '마이크를 허용해 주세요.' : e.message; }
   S.talk = hold; S.voice = false; micOnChunk = null; closeMic(); $('cue').hidden = true; fitting = false; out.scrollIntoView({ block: 'center' });
 };
+function memoShow() {
+  const box = $('memo'); box.textContent = ''; const a = Memo.all();
+  if (!a.length) { const p = document.createElement('div'); p.className = 'hint'; p.textContent = '아직 없어요.'; box.append(p); }
+  for (const x of a) {
+    const d = document.createElement('div'), s = document.createElement('span'), b = document.createElement('button');
+    d.style.cssText = 'display:flex;gap:10px;align-items:center;justify-content:space-between;margin-top:8px'; s.textContent = `[${x.list}] ${x.text}` + (x.at ? ` (${when(x.at)})` : '');
+    b.className = 'btn'; b.type = 'button'; b.style.flex = 'none'; b.textContent = '지우기'; b.setAttribute('aria-label', x.text + ' 지우기'); b.onclick = () => Memo.del([x.id]); d.append(s, b); box.append(d);
+  }
+}
+memoShow();
 function bargeNote() { const v = store.get('bargeLast'); $('bargeNote').textContent = !v ? '' : v === 'ok' ? ' (지난 대화: 마이크 정상)' : ' (지난 대화: 마이크가 안 열림)'; }
 bargeNote();
 $('barge').checked = store.get('barge') !== '0'; $('barge').onchange = () => store.set('barge', $('barge').checked ? '1' : '0');
