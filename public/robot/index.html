@@ -54,6 +54,10 @@ label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);
   <h1>로봇 얼굴</h1>
   <p>이 폰이 로봇의 얼굴, 귀, 입이 돼요. AI 키나 로봇 팔이 없어도 표정부터 볼 수 있어요.</p>
 
+  <h2>대답을 안 하나요?</h2>
+  <div class="row"><button class="btn" id="check" style="font-weight:700">어디가 막혔는지 점검하기 (약 40초)</button></div>
+  <div id="checkOut" role="status" style="white-space:pre-line;font-size:18px;line-height:1.6;margin-top:10px"></div>
+
   <h2>1. 폰 시험하기</h2>
   <div class="row">
     <button class="btn" id="tMic">마이크</button>
@@ -1263,7 +1267,47 @@ function memoShow() {
   }
 }
 memoShow();
-function wakeNote() { const v = store.get('wakeLog'); $('wakeLog').textContent = (wake.T.length ? '' : '아직 이름이 녹음되지 않았어요. 위 버튼으로 녹음해 주세요. ') + '버전 25. ' + (v ? '이름 듣기 확인용: ' + v : '이름 듣기 기록이 아직 없어요.'); }
+function wakeNote() { const v = store.get('wakeLog'); $('wakeLog').textContent = (wake.T.length ? '' : '아직 이름이 녹음되지 않았어요. 위 버튼으로 녹음해 주세요. ') + '버전 26. ' + (v ? '이름 듣기 확인용: ' + v : '이름 듣기 기록이 아직 없어요.'); }
+// ---------- 스스로 점검: 부르기부터 대답까지 한 단계씩 해 보고 막힌 곳을 글로 알려 줘요 ----------
+const oops = []; addEventListener('error', e => oops.push(e.message)); addEventListener('unhandledrejection', e => oops.push(String(e.reason && e.reason.message || e.reason)));
+$('check').onclick = async () => {
+  if (teaching || fitting) return;
+  fitting = true; $('check').disabled = true; speaker();
+  const box = $('checkOut'), rows = []; let bad = '';
+  const show = (now = '') => { box.textContent = rows.join('\n') + (now ? '\n▶ ' + now : ''); };
+  const step = async (name, now, fix, work) => {
+    show(now); let ok = false, note = '';
+    try { note = await inTime(work(), 16000) || ''; ok = true; } catch (e) { note = `${e.name === 'Error' ? '' : e.name + ' '}${e.message || e}`; }
+    rows.push(`${ok ? '✅' : '❌'} ${name}${note ? ': ' + note : ''}`); if (!ok && !bad) bad = fix; show(); return ok;
+  };
+  const no = m => { throw new Error(m); };
+  rows.push('버전 26, ' + new Date().toLocaleTimeString('ko-KR'), (navigator.userAgent.match(/Android [\d.]+|Chrome\/\d+|SamsungBrowser\/\d+/g) || ['?']).join(', '));
+  await step('목소리', '제가 말하는 소리를 들어 보세요', '폰의 미디어 음량을 올리고, 폰 설정에서 "텍스트 음성 변환"에 한국어가 있는지 봐 주세요.', async () => {
+    const t0 = Date.now(); let began = false;
+    await new Promise((y, n) => { const u = new SpeechSynthesisUtterance('목소리를 점검하고 있어요.'); u.lang = 'ko-KR'; u.onstart = () => began = true; u.onend = y; u.onerror = e => n(new Error('말하기 오류 ' + e.error)); setTimeout(() => n(new Error('말하기가 끝나지 않아요')), 9000); speechSynthesis.cancel(); speechSynthesis.speak(u); });
+    return `${((Date.now() - t0) / 1000).toFixed(1)}초${began ? '' : ', 시작 신호 없음'}`;
+  });
+  let top = 0;
+  const mic1 = await step('마이크', '아무 말이나 크게 해 주세요 (4초)', '크롬 주소창 왼쪽 단추 > 권한에서 마이크를 허용하고, 마이크를 쓰는 다른 앱을 닫아 주세요.', async () => {
+    const lv = []; closeMic(); await inTime(openMic(), 7000); micOnChunk = p => lv.push(rms(p)); await wait(4000); micOnChunk = null; top = Math.max(0, ...lv);
+    if (!lv.length) no('소리가 한 번도 안 들어옴 (' + (mic && mic.ctx.state) + ')'); if (!(top > .0003)) no('너무 조용함 ' + (top * 1000).toFixed(2));
+    return `방식 ${micMode + 1}, 크기 ${(top * 1000).toFixed(1)}`;
+  });
+  if (mic1) await step('이름', '"클로드야" 하고 세 번 불러 주세요 (12초)', '톱니 화면의 "내 목소리로 이름 녹음하기"를 다시 해 주세요.', async () => {
+    if (!wake.T.length) no('녹음된 이름이 없음');
+    const s = new KWS.Stream(); let hit = 0, best = 99, why = '', skip = 0;
+    micOnChunk = p => { s.push(p); if (skip-- > 0) return; const f = s.f.slice(-150); if (f.filter(k => k.on).length < 16) return; const c = KWS.call(wake.T, f, wake.limit); if (c.why === 'wait') return; if (c.d < best) { best = c.d; why = c.why || 'ok'; } if (c.ok) { hit++; skip = 12; s.f.length = 0; beep(1500, 120); show(`"클로드야" 하고 불러 주세요. ${hit}번 알아들었어요`); } };
+    const t0 = Date.now(); while (Date.now() - t0 < 12000 && hit < 3) await wait(200); micOnChunk = null;
+    const n = `${hit}번, 가장 가까운 점수 ${best > 90 ? '없음' : best.toFixed(1)}/${wake.limit.toFixed(1)} ${why}, 녹음 ${wake.T.length}개`; if (!hit) no(n); return n;
+  });
+  closeMic(); micOnChunk = null; await wait(500);
+  await step('말 알아듣기', '"안녕하세요"라고 말해 주세요', '폰에 구글 앱의 음성 입력이 켜져 있는지, 와이파이가 되는지 봐 주세요.', async () => { if (!Ears) no('이 브라우저에는 없음. 크롬으로 열어 주세요'); const v = await listen({ ended: false }); S.talk = 'idle'; say(''); if (!v) no('말을 글로 못 바꿈'); return '"' + v.slice(0, 20) + '"'; });
+  S.talk = 'idle';
+  await step('클로드 연결', '클로드에게 물어보고 있어요', 'API 키를 다시 넣거나, 결제 잔액과 와이파이를 확인해 주세요.', async () => { const key = $('key').value.trim(); if (!key) no('키가 없음'); const a = await askClaude(key, '한국어로 두 단어 이내로만 답해.', [{ role: 'user', content: '안녕' }], new AbortController()); return '"' + a.words.slice(0, 20) + '"'; });
+  if (oops.length) rows.push('⚠️ 오류: ' + oops.slice(-2).join(' / ').slice(0, 160));
+  rows.push('', bad ? '👉 ' + bad : '👉 모두 정상이에요. 얼굴을 켜고 불러 보세요.', '이 화면을 찍어서 클로드에게 보내 주세요.');
+  show(); fitting = false; $('check').disabled = false; box.scrollIntoView({ block: 'center' });
+};
 function bargeNote() { const v = store.get('bargeLast'); $('bargeNote').textContent = !v ? '' : v === 'ok' ? ' (지난 대화: 마이크 정상)' : ' (지난 대화: 마이크가 안 열림)'; }
 bargeNote(); wakeNote();
 $('barge').checked = store.get('barge') !== '0'; $('barge').onchange = () => store.set('barge', $('barge').checked ? '1' : '0');
