@@ -592,34 +592,62 @@ const joined = o.pre > QUIET || o.post > QUIET || talk(h.a - 34, h.a - 6) >= 3 |
   return { Stream, human, call, near, feat, match, trim, pick, fit, score };
 })();
 
-const wake = { on: false, opening: false, retry: 0, stream: null, T: [], no: [], miss: 0, noted: 0, log: [], last: null, fit: 0, limit: 0, blocked: false };
+const wake = { on: false, opening: false, retry: 0, stream: null, T: [], no: [], miss: 0, noted: 0, log: [], near: null, alive: 0, dead: 0, told: false, saidAt: 0, last: null, fit: 0, limit: 0, blocked: false };
 function wakeLoad() {
   try {
     const d = JSON.parse(store.get('name') || 'null'); if (!d) return;
     wake.T = d.map(x => x.map(v => Float32Array.from(v, q => q / 100))); wake.fit = KWS.fit(wake.T);
-    try { wake.no = JSON.parse(store.get('nameNo2') || '[]').map(x => x.map(v => Float32Array.from(v, q => q / 100))); } catch { wake.no = []; } wake.limit = Math.max(Math.min(KWS.fit(wake.T) * 1.45 + .3, 6.2), Math.min(parseFloat(store.get('nameMax')) || 0, 7));
+    try { wake.no = JSON.parse(store.get('nameNo2') || '[]').map(x => x.map(v => Float32Array.from(v, q => q / 100))); } catch { wake.no = []; } wake.limit = Math.max(Math.min(KWS.fit(wake.T.slice(0, 6)) * 1.45 + .3, 6.2), Math.min(parseFloat(store.get('nameMax')) || 0, 8));
   } catch { wake.T = []; }
 }
 function wakeStop() { wake.on = false; wake.stream = null; }
+const inTime = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('마이크가 늦게 열려요.')), ms))]);
+function wakeCheck() {
+  if (!S.on || S.talk !== 'idle' || S.alarmOn || !$('wake').checked || document.hidden || teaching || fitting) return;
+  const now = Date.now();
+  if (!wake.T.length) { wakeSay('이름이 아직 녹음되지 않았어요. 톱니에서 "내 목소리로 이름 녹음하기"를 눌러 주세요.'); return; }
+  if (wake.on && now - wake.alive > 5000) {
+    wake.dead++; wakeStop(); closeMic(); if (wake.dead % 2 === 0) wake.mode = ((wake.mode ?? micMode) + 1) % 3; wake.retry = now + 600;
+    if (wake.dead > 2) wakeSay('마이크 소리가 안 들어와요. 다른 앱을 닫거나 크롬을 껐다 켜 주세요.');
+  } else if (wake.on && !wake.told) { wake.told = true; wakeSay('듣고 있어요. "클로드야" 하고 불러 보세요.'); }
+}
+function wakeSay(text) { if (Date.now() - wake.saidAt < 9000) return; wake.saidAt = Date.now(); say(text, 6000); }
+// 부른 소리를 이름 본보기에 더해요. 처음 녹음한 6개는 그대로 두고 최근 것 6개까지만 모아요
+function wakeLearn(c) {
+  wake.T.push(c.clip); if (wake.T.length > 12) wake.T.splice(6, 1);
+  wake.limit = Math.min(8, Math.max(wake.limit, c.d * .9)); store.set('nameMax', String(wake.limit));
+  store.set('name', JSON.stringify(wake.T.map(x => x.map(v => [...v].map(q => Math.round(q * 100))))));
+}
 async function wakeStart() {                      // 기다리는 동안 소리는 이 폰 안에서만 비교해요
   if (wake.on || wake.opening || wake.blocked || !wake.T.length || !S.on || !$('wake').checked || S.talk !== 'idle' || S.alarmOn || document.hidden || Date.now() < wake.retry) return;
   wake.opening = true;
   try {
-    await openMic();
-    if (S.on && S.talk === 'idle') { wake.stream = new KWS.Stream(); wake.on = true; } else closeMic();
+    await inTime(openMic(wake.mode ?? micMode), 6000);
+    if (S.on && S.talk === 'idle') { wake.stream = new KWS.Stream(); wake.on = true; wake.alive = Date.now(); } else closeMic();
   } catch (e) {
-    wake.retry = Date.now() + 4000;
+    wake.retry = Date.now() + 4000; closeMic(); if (e.name !== 'NotAllowedError') wakeSay('마이크를 다시 여는 중이에요. ' + (e.name === 'NotReadableError' ? '다른 앱이 마이크를 쓰고 있어요.' : ''));
     if (e.name === 'NotAllowedError') { wake.blocked = true; say('마이크를 허용해야 이름을 들을 수 있어요.', 0); }
   }
   wake.opening = false;
 }
 function wakeHear(pcm) {
   if (!wake.on) return;
-  const w = wake.stream; w.push(pcm);
+  const w = wake.stream; w.push(pcm); if (rms(pcm) > 0) { wake.alive = Date.now(); if (wake.dead) wake.dead = 0; }
   if (S.talk !== 'idle' || S.alarmOn || Date.now() < S.quiet) { w.f.length = 0; return; }
   const f = w.f.slice(-150);
   if (f.filter(k => k.on).length < 16) return;
-  const c = KWS.call(wake.T, f, Math.min(7, wake.limit) * ({ low: .85, high: 1.2 }[$('sens').value] || 1));
+  const c = KWS.call(wake.T, f, Math.min(8, wake.limit) * ({ low: .85, high: 1.2 }[$('sens').value] || 1));
+  // 이름과 조금 닮은 외마디 소리는 따로 기억해 둬요. 금방 같은 소리로 또 부르거나 화면을 누르면 이름으로 배워요
+  if (!c.ok && c.why !== 'wait') {
+    const n = KWS.call(wake.T, f, wake.limit * 1.7), t = Date.now(), p = wake.near;
+    if (n.ok) {
+      if (p && t - p.t > 700 && t - p.t < 6000 && KWS.near([p.clip], n.clip) < wake.limit * .8 && n.d < wake.limit * 1.5) {
+        wake.near = null; wakeLearn(n); wake.log.push(`repeat ${n.d.toFixed(1)}/${wake.limit.toFixed(1)}`); store.set('wakeLog', wake.log.slice(-6).join(', '));
+        w.f.length = 0; setMood('happy', 1500); startTalk({ woke: true }); return;
+      }
+      if (!p || t - p.t > 700) { wake.near = { t, clip: n.clip, d: n.d }; if (n.d < wake.limit * 1.35) wakeSay('저를 부르셨어요? 한 번 더 부르거나 화면을 눌러 주세요.'); }
+    }
+  }
   if (c.why === 'wait' || (c.why === 'far' && !(c.d < wake.limit * 1.5))) return;
   let ok = c.ok, why = c.why || 'ok'; const now = Date.now();
   if (ok && wake.no.length && KWS.near(wake.no, c.clip) < c.d * .6) { ok = false; why = 'no'; }     // 불렀다고 착각했던 소리와 훨씬 더 비슷하면 넘어가요
@@ -701,7 +729,7 @@ function setAlarm(t) { $('alarm').value = t; store.set('alarm', t); S.alarmDone 
 function stopAlarm() { S.alarmOn = false; setMood('happy', 4000); armSend('home'); say('좋은 하루 보내세요!'); }
 setInterval(() => {
   if (!S.on) return;
-  wakeStart(); tellDue();
+  wakeStart(); tellDue(); wakeCheck();
   const d = new Date(), hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'), id = d.toDateString() + hm;
   $('clock').textContent = hm + ($('alarm').value ? '  ·  알람 ' + $('alarm').value : '') + (S.talk === 'idle' && wake.on ? '  ·  이름 기다리는 중' : '');
   if ($('alarm').value === hm && S.alarmDone !== id) {
@@ -1024,7 +1052,7 @@ $('start').onclick = async () => {
   store.set('wake', $('wake').checked ? '1' : '0'); store.set('near', $('near').checked ? '1' : '0');
   micOnChunk = null; speaker(); speechSynthesis.getVoices();
   $('setup').style.display = 'none'; $('face').style.display = 'block';
-  S.on = true; S.used = Date.now(); S.showUntil = Date.now() + 8000; S.quiet = Date.now() + 2000; S.greetAfter = Date.now() + 5000; size(); requestAnimationFrame(draw);
+  S.on = true; wake.told = false; wake.dead = 0; S.used = Date.now(); S.showUntil = Date.now() + 8000; S.quiet = Date.now() + 2000; S.greetAfter = Date.now() + 5000; size(); requestAnimationFrame(draw);
   try { await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); } catch {}
   size(); awake(); setMood('happy', 2500); beep(1500, 90); beep(2000, 120, .12);
   const named = $('wake').checked && wake.T.length;
@@ -1042,7 +1070,10 @@ $('gear').onclick = e => { wakeNote();
 };
 $('face').onclick = () => {
   if (S.alarmOn) stopAlarm();
-  else if (S.talk === 'idle') { if ($('wake').checked && wake.T.length && !wake.blocked) say('"클로드야"라고 불러 보세요'); else startTalk(); }
+  else if (S.talk === 'idle') {
+    if (wake.near && Date.now() - wake.near.t < 10000) { wakeLearn(wake.near); wake.near = null; }     // 불렀는데 못 들은 소리를 배워요
+    startTalk();
+  }
   else if (S.talk === 'speaking' && S.barge) S.barge();    // 말하는 중에 누르면 멈추고 들어요
   else if (session) session.end();
 };
@@ -1232,7 +1263,7 @@ function memoShow() {
   }
 }
 memoShow();
-function wakeNote() { const v = store.get('wakeLog'); $('wakeLog').textContent = (wake.T.length ? '' : '아직 이름이 녹음되지 않았어요. 위 버튼으로 녹음해 주세요. ') + (v ? '이름 듣기 확인용: ' + v : ''); }
+function wakeNote() { const v = store.get('wakeLog'); $('wakeLog').textContent = (wake.T.length ? '' : '아직 이름이 녹음되지 않았어요. 위 버튼으로 녹음해 주세요. ') + '버전 24. ' + (v ? '이름 듣기 확인용: ' + v : '이름 듣기 기록이 아직 없어요.'); }
 function bargeNote() { const v = store.get('bargeLast'); $('bargeNote').textContent = !v ? '' : v === 'ok' ? ' (지난 대화: 마이크 정상)' : ' (지난 대화: 마이크가 안 열림)'; }
 bargeNote(); wakeNote();
 $('barge').checked = store.get('barge') !== '0'; $('barge').onchange = () => store.set('barge', $('barge').checked ? '1' : '0');
