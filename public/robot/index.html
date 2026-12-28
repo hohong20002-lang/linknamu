@@ -56,6 +56,7 @@ label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);
 
   <h2>대답을 안 하나요?</h2>
   <div class="row"><button class="btn" id="check" style="font-weight:700">어디가 막혔는지 점검하기 (약 40초)</button></div>
+  <div class="row"><button class="btn" id="goFace" hidden style="font-weight:700">이대로 얼굴 켜기</button></div>
   <div id="checkOut" role="status" style="white-space:pre-line;font-size:18px;line-height:1.6;margin-top:10px"></div>
 
   <h2>1. 폰 시험하기</h2>
@@ -118,6 +119,7 @@ label.check input{width:22px;height:22px;margin-top:2px;accent-color:var(--eye);
 <div id="face">
   <canvas id="cv"></canvas>
   <div id="clock"></div>
+  <div id="probe" hidden style="position:absolute;top:6px;left:120px;right:100px;font-size:13px;line-height:1.4;color:#8b98a5;white-space:pre-line;text-align:center;pointer-events:none;z-index:1"></div>
   <div id="say" role="status"></div>
   <button id="gear" aria-label="설정">⚙</button>
 </div>
@@ -615,6 +617,13 @@ function wakeCheck() {
     if (wake.dead > 2) wakeSay('마이크 소리가 안 들어와요. 다른 앱을 닫거나 크롬을 껐다 켜 주세요.');
   } else if (wake.on && !wake.told) { wake.told = true; wakeSay('듣고 있어요. "클로드야" 하고 불러 보세요.'); }
 }
+let pokes = 0, frames = 0;
+function probe() {                                // 이름을 처음 알아들을 때까지 화면 위쪽에 상태를 작게 보여 줘요
+  const el = $('probe'), show = store.get('woke28') !== '1'; el.hidden = !show; if (!show) return;
+  const T = { idle: '기다림', connecting: '준비 중', speaking: '말하는 중', listening: '듣는 중' };
+  el.textContent = `버전 28 · ${T[S.talk] || S.talk} · 이름 듣기 ${!$('wake').checked ? '꺼짐' : wake.blocked ? '마이크 막힘' : wake.on ? '켜짐' : wake.opening ? '여는 중' : '쉬는 중'} · 소리 ${wake.on && wake.level ? '▮'.repeat(Math.min(10, 1 + Math.round(Math.log2(1 + wake.level * 3000)))) : '없음'} · 녹음 ${wake.T.length}개 · 누름 ${pokes}번 · 화면 ${frames}` + (wake.log.length ? '\n' + wake.log.slice(-3).join(', ') : '') + (oops.length ? '\n오류: ' + oops[oops.length - 1].slice(0, 90) : '');
+  frames = 0; wake.level = 0;
+}
 function wakeSay(text) { if (Date.now() - wake.saidAt < 9000) return; wake.saidAt = Date.now(); say(text, 6000); }
 // 부른 소리를 이름 본보기에 더해요. 처음 녹음한 6개는 그대로 두고 최근 것 6개까지만 모아요
 function wakeLearn(c) {
@@ -636,11 +645,11 @@ async function wakeStart() {                      // 기다리는 동안 소리�
 }
 function wakeHear(pcm) {
   if (!wake.on) return;
-  const w = wake.stream; w.push(pcm); if (rms(pcm) > 0) { wake.alive = Date.now(); if (wake.dead) wake.dead = 0; }
+  const w = wake.stream; w.push(pcm); if (rms(pcm) > 0) { wake.level = Math.max(wake.level || 0, rms(pcm)); wake.alive = Date.now(); if (wake.dead) wake.dead = 0; }
   if (S.talk !== 'idle' || S.alarmOn || Date.now() < S.quiet) { w.f.length = 0; return; }
   const f = w.f.slice(-150);
   if (f.filter(k => k.on).length < 16) return;
-  const c = KWS.call(wake.T, f, Math.min(8, wake.limit) * ({ low: .85, high: 1.2 }[$('sens').value] || 1));
+  const c = KWS.call(wake.T, f, Math.min(8, wake.limit) * ({ low: .95, high: 1.2 }[$('sens').value] || 1));
   // 이름과 조금 닮은 외마디 소리는 따로 기억해 둬요. 금방 같은 소리로 또 부르거나 화면을 누르면 이름으로 배워요
   if (!c.ok && c.why !== 'wait') {
     const n = KWS.call(wake.T, f, wake.limit * 1.7), t = Date.now(), p = wake.near;
@@ -654,7 +663,6 @@ function wakeHear(pcm) {
   }
   if (c.why === 'wait' || (c.why === 'far' && !(c.d < wake.limit * 1.5))) return;
   let ok = c.ok, why = c.why || 'ok'; const now = Date.now();
-  if (ok && wake.no.length && KWS.near(wake.no, c.clip) < c.d * .6) { ok = false; why = 'no'; }     // 불렀다고 착각했던 소리와 훨씬 더 비슷하면 넘어가요
   // 못 알아들어서 금방 다시 부르면 두 번째에는 대답해요
   if (!ok && why === 'joined' && c.ratio < .55) {
     if (now - wake.miss > 900 && now - wake.miss < 5000) { ok = true; why = 'again'; } else if (now - wake.miss >= 5000) wake.miss = now;
@@ -673,7 +681,7 @@ function wakeWrong() {
 
 async function startTalk({ first = '네, 부르셨어요?', said = '', woke = false } = {}) {
   if (S.talk !== 'idle') return;
-  if (!woke) wake.last = null;
+  if (woke) store.set('woke28', '1'); else wake.last = null;
   wakeStop();
   const key = $('key').value.trim();
   if (!key) {                                    // 키가 없으면 정해진 말과 몸짓만
@@ -698,7 +706,7 @@ async function startTalk({ first = '네, 부르셨어요?', said = '', woke = fa
     talking: while (!stop.ended) {
       if (history[history.length - 1].role === 'assistant') {
         heard = heard || await listen(stop);
-        if (!heard) { if (!stop.ended) wakeWrong(); break; }
+        if (!heard) break;
         wake.last = null;
         history.push({ role: 'user', content: heard }); heard = '';
       }
@@ -733,7 +741,7 @@ function setAlarm(t) { $('alarm').value = t; store.set('alarm', t); S.alarmDone 
 function stopAlarm() { S.alarmOn = false; setMood('happy', 4000); armSend('home'); say('좋은 하루 보내세요!'); }
 setInterval(() => {
   if (!S.on) return;
-  wakeStart(); tellDue(); wakeCheck();
+  wakeStart(); wakeCheck(); probe(); tellDue();
   const d = new Date(), hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'), id = d.toDateString() + hm;
   $('clock').textContent = hm + ($('alarm').value ? '  ·  알람 ' + $('alarm').value : '') + (S.talk === 'idle' && wake.on ? '  ·  이름 기다리는 중' : '');
   if ($('alarm').value === hm && S.alarmDone !== id) {
@@ -993,8 +1001,9 @@ const REST = 5 * 60000;
 let blinkAt = 0, lookAt = 0, last = 0;
 function size() { const r = Math.min(1, 960 / innerWidth); cv.width = Math.round(innerWidth * r); cv.height = Math.round(innerHeight * r); }
 addEventListener('resize', size);
-$('face').addEventListener('pointerdown', e => { S.showUntil = Date.now() + 8000; }, true);
+$('face').addEventListener('pointerdown', e => { pokes++; S.showUntil = Date.now() + 8000; }, true);
 function draw(t) {
+  frames++;
   if (!S.on) return;
   requestAnimationFrame(draw);
   if (t - last < 31) return;
@@ -1057,7 +1066,7 @@ $('start').onclick = async () => {
   micOnChunk = null; speaker(); speechSynthesis.getVoices();
   $('setup').style.display = 'none'; $('face').style.display = 'block';
   S.on = true; wake.told = false; wake.dead = 0; S.used = Date.now(); S.showUntil = Date.now() + 8000; S.quiet = Date.now() + 2000; S.greetAfter = Date.now() + 5000; size(); requestAnimationFrame(draw);
-  try { await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); } catch {}
+  try { await inTime(document.documentElement.requestFullscreen(), 1500); await inTime(screen.orientation.lock('landscape'), 1500); } catch {}
   size(); awake(); setMood('happy', 2500); beep(1500, 90); beep(2000, 120, .12);
   const named = $('wake').checked && wake.T.length;
   let msg = named ? '"클로드야"라고 불러 보세요' : $('wake').checked ? '설정에서 이름을 먼저 녹음해 주세요. 지금은 화면을 눌러 말을 걸 수 있어요.' : '화면을 눌러 말을 걸어 보세요';
@@ -1267,8 +1276,9 @@ function memoShow() {
   }
 }
 memoShow();
-function wakeNote() { const v = store.get('wakeLog'); $('wakeLog').textContent = (wake.T.length ? '' : '아직 이름이 녹음되지 않았어요. 위 버튼으로 녹음해 주세요. ') + '버전 26. ' + (v ? '이름 듣기 확인용: ' + v : '이름 듣기 기록이 아직 없어요.'); }
+function wakeNote() { const v = store.get('wakeLog'); $('wakeLog').textContent = (wake.T.length ? '' : '아직 이름이 녹음되지 않았어요. 위 버튼으로 녹음해 주세요. ') + '버전 28. ' + (v ? '이름 듣기 확인용: ' + v : '이름 듣기 기록이 아직 없어요.'); }
 // ---------- 스스로 점검: 부르기부터 대답까지 한 단계씩 해 보고 막힌 곳을 글로 알려 줘요 ----------
+$('goFace').onclick = () => $('start').click();
 const oops = []; addEventListener('error', e => oops.push(e.message)); addEventListener('unhandledrejection', e => oops.push(String(e.reason && e.reason.message || e.reason)));
 $('check').onclick = async () => {
   if (teaching || fitting) return;
@@ -1281,7 +1291,7 @@ $('check').onclick = async () => {
     rows.push(`${ok ? '✅' : '❌'} ${name}${note ? ': ' + note : ''}`); if (!ok && !bad) bad = fix; show(); return ok;
   };
   const no = m => { throw new Error(m); };
-  rows.push('버전 26, ' + new Date().toLocaleTimeString('ko-KR'), (navigator.userAgent.match(/Android [\d.]+|Chrome\/\d+|SamsungBrowser\/\d+/g) || ['?']).join(', '));
+  rows.push('버전 28, ' + new Date().toLocaleTimeString('ko-KR'), (navigator.userAgent.match(/Android [\d.]+|Chrome\/\d+|SamsungBrowser\/\d+/g) || ['?']).join(', '));
   await step('목소리', '제가 말하는 소리를 들어 보세요', '폰의 미디어 음량을 올리고, 폰 설정에서 "텍스트 음성 변환"에 한국어가 있는지 봐 주세요.', async () => {
     const t0 = Date.now(); let began = false;
     await new Promise((y, n) => { const u = new SpeechSynthesisUtterance('목소리를 점검하고 있어요.'); u.lang = 'ko-KR'; u.onstart = () => began = true; u.onend = y; u.onerror = e => n(new Error('말하기 오류 ' + e.error)); setTimeout(() => n(new Error('말하기가 끝나지 않아요')), 9000); speechSynthesis.cancel(); speechSynthesis.speak(u); });
@@ -1306,6 +1316,12 @@ $('check').onclick = async () => {
   await step('클로드 연결', '클로드에게 물어보고 있어요', 'API 키를 다시 넣거나, 결제 잔액과 와이파이를 확인해 주세요.', async () => { const key = $('key').value.trim(); if (!key) no('키가 없음'); const a = await askClaude(key, '한국어로 두 단어 이내로만 답해.', [{ role: 'user', content: '안녕' }], new AbortController()); return '"' + a.words.slice(0, 20) + '"'; });
   if (oops.length) rows.push('⚠️ 오류: ' + oops.slice(-2).join(' / ').slice(0, 160));
   rows.push('', bad ? '👉 ' + bad : '👉 모두 정상이에요. 얼굴을 켜고 불러 보세요.', '이 화면을 찍어서 클로드에게 보내 주세요.');
+  const was = [];
+  if (!$('wake').checked) { $('wake').checked = true; was.push('이름 듣기가 꺼져 있어서 켰어요'); }
+  if ($('sens').value === 'low') { $('sens').value = 'mid'; store.set('sens', 'mid'); was.push('민감도가 낮아서 보통으로 바꿨어요'); }
+  if (wake.blocked) was.push('마이크 막힘 표시를 풀었어요'); wake.blocked = false; wake.opening = false; wake.retry = 0; store.set('wake', '1'); store.set('woke28', '');
+  if (was.length) rows.push('', '🔧 ' + was.join(', '));
+  $('goFace').hidden = false;
   show(); fitting = false; $('check').disabled = false; box.scrollIntoView({ block: 'center' });
 };
 function bargeNote() { const v = store.get('bargeLast'); $('bargeNote').textContent = !v ? '' : v === 'ok' ? ' (지난 대화: 마이크 정상)' : ' (지난 대화: 마이크가 안 열림)'; }
