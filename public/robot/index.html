@@ -597,7 +597,7 @@ function wakeLoad() {
   try {
     const d = JSON.parse(store.get('name') || 'null'); if (!d) return;
     wake.T = d.map(x => x.map(v => Float32Array.from(v, q => q / 100))); wake.fit = KWS.fit(wake.T);
-    try { wake.no = JSON.parse(store.get('nameNo2') || '[]').map(x => x.map(v => Float32Array.from(v, q => q / 100))); } catch { wake.no = []; } wake.limit = Math.max(Math.min(KWS.fit(wake.T.slice(0, 6)) * 1.45 + .3, 6.2), Math.min(parseFloat(store.get('nameMax')) || 0, 8));
+    try { wake.no = JSON.parse(store.get('nameNo2') || '[]').map(x => x.map(v => Float32Array.from(v, q => q / 100))); } catch { wake.no = []; } wake.limit = Math.max(4.5, Math.min(KWS.fit(wake.T.slice(0, 6)) * 1.45 + .3, 6.2), Math.min(parseFloat(store.get('nameMax')) || 0, 8));
   } catch { wake.T = []; }
 }
 function wakeStop() { wake.on = false; wake.stream = null; }
@@ -1263,7 +1263,7 @@ function memoShow() {
   }
 }
 memoShow();
-function wakeNote() { const v = store.get('wakeLog'); $('wakeLog').textContent = (wake.T.length ? '' : '아직 이름이 녹음되지 않았어요. 위 버튼으로 녹음해 주세요. ') + '버전 24. ' + (v ? '이름 듣기 확인용: ' + v : '이름 듣기 기록이 아직 없어요.'); }
+function wakeNote() { const v = store.get('wakeLog'); $('wakeLog').textContent = (wake.T.length ? '' : '아직 이름이 녹음되지 않았어요. 위 버튼으로 녹음해 주세요. ') + '버전 25. ' + (v ? '이름 듣기 확인용: ' + v : '이름 듣기 기록이 아직 없어요.'); }
 function bargeNote() { const v = store.get('bargeLast'); $('bargeNote').textContent = !v ? '' : v === 'ok' ? ' (지난 대화: 마이크 정상)' : ' (지난 대화: 마이크가 안 열림)'; }
 bargeNote(); wakeNote();
 $('barge').checked = store.get('barge') !== '0'; $('barge').onchange = () => store.set('barge', $('barge').checked ? '1' : '0');
